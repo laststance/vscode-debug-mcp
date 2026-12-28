@@ -38,11 +38,13 @@ code --install-extension vscode-debug-mcp-bridge-0.1.0.vsix   # cursor --install
 
 The bridge auto-starts when a window opens and binds `127.0.0.1:7779` (change via the `debugMcpBridge.port` setting). Command Palette: `Debug MCP Bridge: Start Server` / `Stop Server`.
 
+The status bar shows `Debug MCP: 7779` while the bridge listens. When it could not start, the item turns red and says `Debug MCP: stopped`: hover to see why, click to try again. The same reason is in the Output panel under `Debug MCP Bridge`.
+
 Verify:
 
 ```bash
 curl http://127.0.0.1:7779/health
-# → {"status":"ok","version":"0.1.0"}
+# → {"status":"ok","version":"0.2.0"}
 ```
 
 ### 2. Configure the MCP server (optional)
@@ -79,16 +81,16 @@ Optional: set a custom bridge port with the `VSCODE_DEBUG_PORT` env var (default
 | `set_breakpoint` | Set a breakpoint (optional condition / hit count / logpoint) |
 | `remove_breakpoint` | Remove breakpoints at a file:line |
 | `list_breakpoints` | List all breakpoints |
-| `launch_debug` | Start a debug session (inline config or launch.json name) |
+| `launch_debug` | Start a debug session (inline config or launch.json name); answers once `timeout` passes |
 | `stop_debugging` | Stop the active debug session |
 | `debug_continue` | Continue execution |
 | `debug_step_over` | Step over next statement |
 | `debug_step_into` | Step into function call |
 | `debug_step_out` | Step out of current function |
 | `debug_pause` | Pause execution |
-| `get_debug_state` | Get current state (inactive/running/stopped) |
+| `get_debug_state` | Get current state (inactive/waiting/running/stopped), page URL and sessions; can wait until stopped |
 | `get_call_stack` | Get call stack frames |
-| `get_variables` | Get variables in scope |
+| `get_variables` | Get variables in scope, long values cut (`full` returns them whole) |
 | `evaluate_expression` | Evaluate an expression in the paused frame |
 | `expand_variable` | Expand object/array children by variablesReference |
 | `get_threads` | List active threads |
@@ -104,11 +106,12 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | Remove breakpoint | `DELETE /breakpoint {"file":"<abs path>","line":N}` |
 | List breakpoints | `GET /breakpoints` |
 | Launch/attach | `POST /debug/launch {"config":{...}}` or `{"configName":"<launch.json name>"}` |
-| Poll state | `GET /state` → `{"state":"stopped","threadId":1,...}` |
+| Get state | `GET /state` → `{"state":"stopped","threadId":1,"url":"http://localhost:3000/list",...}` |
+| Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`) |
 | Call stack | `GET /debug/callstack` |
-| Variables | `POST /debug/variables {}` |
+| Variables | `POST /debug/variables {}` (opt: `frameId`, `scope`, `full`) |
 | Evaluate | `POST /debug/evaluate {"expression":"..."}` |
-| Expand variable | `POST /debug/expand {"variablesReference":N}` |
+| Expand variable | `POST /debug/expand {"variablesReference":N}` (opt: `full`) |
 | Continue / step | `POST /debug/continue`, `/debug/stepOver`, `/debug/stepInto`, `/debug/stepOut`, `/debug/pause` |
 | Threads | `GET /debug/threads` |
 | Detach | `POST /debug/stop` |
@@ -124,13 +127,34 @@ curl -s -X POST http://127.0.0.1:7779/debug/launch -H "Content-Type: application
   }
 }'
 curl -s -X POST http://127.0.0.1:7779/breakpoint -d '{"file":"/abs/path/src/App.tsx","line":42}'
-curl -s http://127.0.0.1:7779/state   # poll until "stopped"
+curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in the page meanwhile
 ```
+
+### State
+
+| `state` | Meaning |
+|---|---|
+| `inactive` | No debug session |
+| `waiting` | A launch is not finished, or no attached Chrome / Edge page matches `urlFilter`. `reason` says what it waits for |
+| `running` | The followed session runs |
+| `stopped` | Paused at a breakpoint |
+
+`url` is the address the followed page shows now, and `sessions` lists every session with `id`, `name` and `url`. `sessionName` is js-debug's label and can keep the old page title after a client-side transition, so rely on `url`.
+
+### Launch time limit
+
+`POST /debug/launch` answers within about 2 seconds after the config's `timeout` passes, and after 50 seconds at most. `timeout` is in milliseconds and counts for Node.js, Chrome and Edge; without it, and for other debuggers, the limit is 30 seconds. If the answer has `"pending": true`, the launch is still waiting, for example for you to log in. It attaches by itself once a page matches, so check `GET /state` and do not launch again. `POST /debug/stop` cancels the waiting launch and leaves other sessions alone.
+
+### Variables
+
+Function bodies and long values are cut and marked `"truncated": true`; send `"full": true` to get them as the debugger gives them. js-debug itself shortens strings inside a scope or object to 1,000 characters; `POST /debug/evaluate` returns the whole string. Without `scope`, large scopes such as `Module` and `Global` are left out and named in `omittedScopes`; send `"scope":"Global"` to read one.
 
 ## Operational notes
 
 - **One window owns the port.** The bridge binds `7779` per VS Code window; with multiple windows open, the first to activate wins. Paused files open in the owning window. Find the owner with `ps -p $(lsof -t -iTCP:7779 -sTCP:LISTEN) -o command=` (the workspace name appears in the process title), then stop/start the bridge via the Command Palette in the window you want.
 - **Start the bridge before launching debug sessions.** The DAP tracker only observes sessions created after the bridge is running. If state looks stale after IDE-driven steps, call `GET /state` to re-sync.
+- **Chrome / Edge: the bridge follows the newest page that matches `urlFilter`.** When the page leaves for a login host, the state turns to `waiting`, and back to `running` when it returns. No new launch needed.
+- **webpack dev server: a breakpoint in the first render of a lazily loaded page can be missed.** js-debug may bind it only after the module ran; later hits, such as event handlers, work. Add `"perScriptSourcemaps": "yes"` to the launch config to catch the first render. Leave it out for bundles with hashed chunk names, where it has the opposite effect. Turbopack does not need it.
 - **Single session (current limitation).** Only the active debug session is tracked. Multi-session setups (e.g. Next.js server + client) follow the focused session — see [TODO.md](TODO.md).
 - The bridge listens on `127.0.0.1` only and is never exposed externally. A request with an `Origin` header (every cross-origin POST from a web page), or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.
 
@@ -145,6 +169,9 @@ pnpm package          # build the .vsix (vscode-extension/)
 
 # E2E (requires a VS Code window with this repo open and the bridge running)
 cd e2e && node e2e-test.mjs
+
+# Chrome attach E2E (also requires Chrome with --remote-debugging-port=9222)
+node chrome-attach-test.mjs
 ```
 
 ## Releasing

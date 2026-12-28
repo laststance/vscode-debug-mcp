@@ -35,6 +35,8 @@ Pair it with the [`vscode-debug-mcp`](https://www.npmjs.com/package/vscode-debug
 - `Debug MCP Bridge: Start Server`
 - `Debug MCP Bridge: Stop Server`
 
+The status bar item shows whether the bridge listens. If it could not start, the item turns red: hover to see why, click to try again.
+
 ## Settings
 
 - `debugMcpBridge.port` — port for the HTTP bridge server (default `7779`)

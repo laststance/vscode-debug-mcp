@@ -1,0 +1,111 @@
+import { createRequire, registerHooks } from "node:module";
+
+/**
+ * Stands in for the `vscode` module, which exists only inside VS Code.
+ * Tests drive the debugger from the outside through {@link startSession} and the session's `emit`.
+ */
+export const fakeVscode = {
+  startDebugging: async () => true,
+  stoppedSessions: [],
+};
+
+const listeners = { start: [], terminate: [], active: [] };
+let trackerFactory;
+const subscribe = (name) => (listener) => {
+  listeners[name].push(listener);
+  return { dispose() {} };
+};
+
+globalThis.fakeVscodeModule = {
+  debug: {
+    activeDebugSession: undefined,
+    onDidStartDebugSession: subscribe("start"),
+    onDidTerminateDebugSession: subscribe("terminate"),
+    onDidChangeActiveDebugSession: subscribe("active"),
+    registerDebugAdapterTrackerFactory: (_type, factory) => {
+      trackerFactory = factory;
+      return { dispose() {} };
+    },
+    startDebugging: (...args) => fakeVscode.startDebugging(...args),
+    stopDebugging: async (session) => {
+      fakeVscode.stoppedSessions.push(session?.id ?? "everything");
+    },
+  },
+  workspace: {
+    workspaceFolders: undefined,
+    getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+  },
+};
+
+registerHooks({
+  resolve: (specifier, context, nextResolve) =>
+    specifier === "vscode"
+      ? { url: "fake:vscode", format: "commonjs", shortCircuit: true }
+      : nextResolve(specifier, context),
+  load: (url, context, nextLoad) =>
+    url === "fake:vscode"
+      ? {
+          format: "commonjs",
+          source: "module.exports = globalThis.fakeVscodeModule;",
+          shortCircuit: true,
+        }
+      : nextLoad(url, context),
+});
+
+const { DebugController } = createRequire(import.meta.url)("../dist/debug-controller.js");
+
+/** Builds a controller that already listens to the fake debugger. */
+export function createController() {
+  for (const name of Object.keys(listeners)) listeners[name].length = 0;
+  fakeVscode.startDebugging = async () => true;
+  fakeVscode.stoppedSessions = [];
+  const controller = new DebugController();
+  controller.activate({ subscriptions: [] });
+  return controller;
+}
+
+/**
+ * Starts a debug session the way VS Code does: tracker first, then the start event.
+ * `answers` maps a DAP command to its response, or to a function of the arguments.
+ */
+export function startSession({ id, name = id, type, parentSession, configuration = {}, answers = {} }) {
+  const session = {
+    id,
+    name,
+    type,
+    parentSession,
+    configuration,
+    customRequest: async (command, args) => {
+      const answer = answers[command];
+      if (answer === undefined) throw new Error(`Unknown request: ${command}`);
+      return typeof answer === "function" ? answer(args) : answer;
+    },
+  };
+  const tracker = trackerFactory.createDebugAdapterTracker(session);
+  for (const listener of listeners.start) listener(session);
+  return { session, emit: (message) => tracker.onDidSendMessage(message) };
+}
+
+/** Ends a session the way VS Code reports it. */
+export function endSession(session) {
+  for (const listener of listeners.terminate) listener(session);
+}
+
+/** Selects a session in the CALL STACK view. */
+export function focusSession(session) {
+  for (const listener of listeners.active) listener(session);
+}
+
+/** Starts a js-debug page session whose URL the test can change through `page.url`. */
+export function startPage({ id, name, parentSession, url, answers = {} }) {
+  const page = { url };
+  const started = startSession({
+    id,
+    name,
+    type: "pwa-chrome",
+    parentSession,
+    configuration: { __browserTargetType: "page" },
+    answers: { evaluate: () => ({ result: `'${page.url}'` }), ...answers },
+  });
+  return Object.assign(page, started);
+}

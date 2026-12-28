@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- Chrome / Edge attach follows the newest page that matches `urlFilter`, and checks the URL the page shows now. `GET /state` returns the new state `waiting` with a `reason` while no page matches, instead of `running`. It also returns the page's `url` and all `sessions` ([#5](https://github.com/laststance/vscode-debug-mcp/issues/5)).
+- `POST /debug/launch` answers soon after the config's `timeout` passes (default 30 seconds, 50 at most) and says what it waits for. With `pending: true` the launch keeps waiting and attaches later. A failed connection returns the adapter's error, without waiting for someone to close VS Code's error dialog ([#6](https://github.com/laststance/vscode-debug-mcp/issues/6)).
+- `POST /debug/stop` cancels a launch that still waits, before it stops any other session.
+- `GET /state?wait=stopped&timeoutMs=15000` holds the answer until a pause, the end of the last session, or the time limit, so callers do not have to poll.
+- **Changed:** `POST /debug/variables` and `/debug/expand` cut function bodies and long values (`truncated: true`). Without `scope`, large scopes such as `Module` and `Global` are left out and named in `omittedScopes`. Send `full: true` for values as the debugger gives them, or `scope` for one scope.
+- A status bar item and a `Debug MCP Bridge` log show whether the bridge listens, and why not.
+
 ## 0.1.4
 
 - Security: check the `Host` and `Origin` headers. The bridge answers `403` unless `Host` is `127.0.0.1:<port>` or `localhost:<port>`, and to every request that carries an `Origin` header. Before this, any website could send a cross-origin `POST /debug/launch` and run code as the user, and DNS rebinding could read responses. The MCP server and `curl` work as before ([#4](https://github.com/laststance/vscode-debug-mcp/issues/4)).
