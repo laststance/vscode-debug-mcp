@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 
 const require = createRequire(import.meta.url);
 const { describeStartError } = require("../dist/utils/describeStartError.js");
+const { listWebpackModulePaths } = require("../dist/utils/listWebpackModulePaths.js");
 const { matchesUrlFilter } = require("../dist/utils/matchesUrlFilter.js");
 const { shortenVariable } = require("../dist/utils/shortenVariable.js");
 
@@ -67,4 +68,23 @@ describe("a failed start explains itself", () => {
       "Port 7779 is in use, most likely by another VS Code window. Stop the bridge there, or change debugMcpBridge.port.",
     );
   });
+});
+
+describe("a source file is found under the path webpack gives its module", () => {
+  const cases = [
+    ["in webRoot", "/repo/web", "/repo/web/app/page.tsx", ["/./app/page.tsx", "/./page.tsx"]],
+    [
+      "in an app folder below webRoot",
+      "/repo",
+      "/repo/web/app/page.tsx",
+      ["/./web/app/page.tsx", "/./app/page.tsx", "/./page.tsx"],
+    ],
+    ["in a shared package outside webRoot", "/repo/web", "/repo/ui/button.tsx", ["/../ui/button.tsx"]],
+    ["in a dynamic route", "/web", "/web/app/[id]/page.tsx", ["/./app/[id]/page.tsx", "/./[id]/page.tsx", "/./page.tsx"]],
+  ];
+  for (const [place, webRoot, filePath, expected] of cases) {
+    test(place, () => {
+      assert.deepEqual(listWebpackModulePaths(webRoot, filePath), expected);
+    });
+  }
 });

@@ -9,6 +9,7 @@ import {
 import { matchesUrlFilter } from "./utils/matchesUrlFilter";
 import { type DebugVariable, shortenVariable } from "./utils/shortenVariable";
 import { withTimeout } from "./utils/withTimeout";
+import { WebpackEntryBreakpoints } from "./webpack-entry-breakpoints";
 
 /** DAP requests that resume execution, so the target session stops being paused. */
 type ResumeCommand = "continue" | "next" | "stepIn" | "stepOut";
@@ -142,7 +143,13 @@ export class DebugController {
       vscode.debug.registerDebugAdapterTrackerFactory("*", {
         createDebugAdapterTracker: (session: vscode.DebugSession) => {
           this.sessions.set(session.id, session);
+          const webRoot: unknown = rootOf(session).configuration.webRoot;
+          const webpackEntryBreakpoints =
+            isPageSession(session) && typeof webRoot === "string"
+              ? new WebpackEntryBreakpoints(session, webRoot)
+              : undefined;
           return {
+            onWillReceiveMessage: (msg) => webpackEntryBreakpoints?.onEditorMessage(msg),
             onDidSendMessage: (msg: AdapterMessage) => {
               if (msg.type === "event" && msg.event === "stopped") {
                 this.markStopped(session.id, msg.body?.threadId ?? 1);

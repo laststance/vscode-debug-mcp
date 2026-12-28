@@ -23,6 +23,8 @@ const APP = "http://localhost:43100";
 const LOGIN = "http://localhost:43101";
 const DETAIL_FILE = new URL("./chrome-app/detail.js", import.meta.url).pathname;
 const DETAIL_LINE = 4;
+const SETTINGS_FILE = new URL("./chrome-app/settings.jsx", import.meta.url).pathname;
+const SETTINGS_LINE = 3;
 
 const attachConfig = {
   type: "chrome",
@@ -79,10 +81,30 @@ async function sendToTab(method, params) {
 const openPage = (url) => sendToTab("Page.navigate", { url });
 const runInPage = (expression) => sendToTab("Runtime.evaluate", { expression });
 
+/** Wraps settings.jsx the way webpack's `eval-source-map` does: a chunk that evals the module. */
+async function buildSettingsChunk() {
+  const source = await readFile(SETTINGS_FILE, "utf8");
+  const sourceMap = {
+    version: 3,
+    sources: ["webpack:///./settings.jsx"],
+    sourcesContent: [source],
+    // Every line maps to the same line of the source
+    mappings: `AAAA${";AACA".repeat(source.split("\n").length - 1)}`,
+  };
+  const encodedMap = Buffer.from(JSON.stringify(sourceMap)).toString("base64");
+  const evaluatedModule = [
+    source,
+    "//# sourceURL=webpack-internal:///./settings.jsx",
+    `//# sourceMappingURL=data:application/json;charset=utf-8;base64,${encodedMap}`,
+  ].join("\n");
+  return `eval(${JSON.stringify(evaluatedModule)});`;
+}
+
 function servePages(port) {
   const server = http.createServer(async (request, response) => {
     if (request.url.endsWith(".js")) {
       response.setHeader("Content-Type", "text/javascript");
+      if (request.url === "/settings.js") return response.end(await buildSettingsChunk());
       response.end(await readFile(new URL(`./chrome-app${request.url}`, import.meta.url)));
       return;
     }
@@ -132,6 +154,22 @@ async function main() {
   const fullGlobals = await bridge("POST", "/debug/variables", { scope: "Global", full: true });
   const fullSource = fullGlobals.variables.find(({ name }) => name === "renderDetail");
   assert("full: true returns the function body", fullSource?.value.includes("dataset.label"), fullSource);
+  await bridge("POST", "/debug/continue");
+
+  console.log("\n── First run of a webpack module ──");
+  await openPage(`${APP}/list`);
+  await stateWhen((state) => state.url === `${APP}/list`);
+  await bridge("POST", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE });
+  await sleep(500);
+  const waitingForSettings = bridge("GET", "/state?wait=stopped&timeoutMs=5000");
+  await runInPage("openSettings()");
+  const onSettings = await waitingForSettings;
+  assert("The breakpoint hits although the chunk has the same name", onSettings.state === "stopped", onSettings);
+  const { frames } = await bridge("GET", "/debug/callstack");
+  assert("It stops at the line that was asked for", frames[0]?.line === SETTINGS_LINE, frames[0]);
+  const { breakpoints } = await bridge("GET", "/breakpoints");
+  assert("Only the caller's breakpoints are listed", breakpoints.length === 2, breakpoints);
+  await bridge("DELETE", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE });
   await bridge("POST", "/debug/continue");
 
   console.log("\n── Session expires: back to the login page ──");
