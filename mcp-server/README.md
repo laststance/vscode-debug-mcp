@@ -43,16 +43,16 @@ If the bridge runs on a custom port, set `VSCODE_DEBUG_PORT` in the server's env
 | `set_breakpoint` | Set a breakpoint (optional condition / hit count / logpoint) |
 | `remove_breakpoint` | Remove breakpoints at a file:line |
 | `list_breakpoints` | List all breakpoints |
-| `launch_debug` | Start a debug session (inline config or launch.json name) |
+| `launch_debug` | Start a debug session (inline config or launch.json name); answers once `timeout` passes |
 | `stop_debugging` | Stop the active debug session |
 | `debug_continue` | Continue execution |
 | `debug_step_over` | Step over next statement |
 | `debug_step_into` | Step into function call |
 | `debug_step_out` | Step out of current function |
 | `debug_pause` | Pause execution |
-| `get_debug_state` | Get current state (inactive/running/stopped) |
+| `get_debug_state` | Get current state (inactive/waiting/running/stopped), page URL and sessions; can wait until stopped |
 | `get_call_stack` | Get call stack frames |
-| `get_variables` | Get variables in scope |
+| `get_variables` | Get variables in scope, long values cut (`full` returns them whole) |
 | `evaluate_expression` | Evaluate an expression in the paused frame |
 | `expand_variable` | Expand object/array children by variablesReference |
 | `get_threads` | List active threads |
