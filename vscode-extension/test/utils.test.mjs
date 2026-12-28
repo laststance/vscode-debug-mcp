@@ -17,6 +17,7 @@ describe("urlFilter matches the same pages as js-debug", () => {
     ["http://localhost:3000", "http://localhost:3000/detail", false],
     ["*.example/projects*", "https://APP.example/projects/1", true],
     ["https://app.example/*", "https://appXexample/", false],
+    ["file:///Users/me/my app/*", "file:///Users/me/my%20app/index.html", true],
   ];
   for (const [urlFilter, pageUrl, expected] of cases) {
     test(`${urlFilter} ${expected ? "accepts" : "rejects"} ${pageUrl}`, () => {

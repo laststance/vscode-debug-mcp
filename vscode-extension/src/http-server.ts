@@ -1,5 +1,5 @@
 import * as http from "node:http";
-import { DEFAULT_STATE_WAIT_MS, MAX_STATE_WAIT_MS } from "./constants";
+import { DEFAULT_STATE_WAIT_MS, MAX_WAIT_MS } from "./constants";
 import { DebugController } from "./debug-controller";
 import { isLocalClientRequest } from "./utils/isLocalClientRequest";
 
@@ -65,7 +65,7 @@ export class BridgeServer {
 
   /**
    * Stops the HTTP server. Cuts open connections, because a caller that waits
-   * for a pause would otherwise keep the port busy for up to {@link MAX_STATE_WAIT_MS}.
+   * for a pause would otherwise keep the port busy for up to {@link MAX_WAIT_MS}.
    */
   async stop(): Promise<void> {
     return new Promise((resolve) => {
@@ -225,8 +225,8 @@ function readWaitTimeoutMs(searchParams: URLSearchParams): number {
   const rawTimeout = searchParams.get("timeoutMs");
   if (rawTimeout === null) return DEFAULT_STATE_WAIT_MS;
   const timeoutMs = Number(rawTimeout);
-  if (!(timeoutMs > 0 && timeoutMs <= MAX_STATE_WAIT_MS)) {
-    throw new RouteError(400, `timeoutMs must be between 1 and ${MAX_STATE_WAIT_MS}`);
+  if (!(timeoutMs > 0 && timeoutMs <= MAX_WAIT_MS)) {
+    throw new RouteError(400, `timeoutMs must be between 1 and ${MAX_WAIT_MS}`);
   }
   return timeoutMs;
 }

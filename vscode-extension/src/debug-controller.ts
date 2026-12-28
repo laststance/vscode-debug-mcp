@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import {
   DEFAULT_LAUNCH_TIMEOUT_MS,
   LAUNCH_TIMEOUT_GRACE_MS,
+  MAX_WAIT_MS,
   PAGE_URL_TIMEOUT_MS,
 } from "./constants";
 import { matchesUrlFilter } from "./utils/matchesUrlFilter";
@@ -22,6 +23,15 @@ const BROWSER_SESSION_TYPES = new Set([
   "pwa-editor-browser",
 ]);
 
+/** Other js-debug session types. Only js-debug is known to give `timeout` in milliseconds. */
+const NODE_SESSION_TYPES = new Set([
+  "node",
+  "pwa-node",
+  "node-terminal",
+  "extensionHost",
+  "pwa-extensionHost",
+]);
+
 /** The DAP message fields that {@link DebugController} reads from the tracker. */
 interface AdapterMessage {
   type: string;
@@ -29,7 +39,17 @@ interface AdapterMessage {
   command?: string;
   success?: boolean;
   message?: string;
-  body?: { threadId?: number; error?: { format?: string } };
+  body?: {
+    threadId?: number;
+    error?: { format?: string; variables?: Record<string, string> };
+  };
+}
+
+/** A launch that VS Code has not finished yet. */
+interface PendingLaunch {
+  configName: string;
+  /** Sessions that were there before, so a new root session can be told apart. */
+  earlierSessionIds: ReadonlySet<string>;
 }
 
 /** Session and thread that DAP requests go to. `threadId` is null while the session runs. */
@@ -38,9 +58,13 @@ interface DebugTarget {
   threadId: number | null;
 }
 
+/** Why a launch has no session. VS Code does not tell extensions which of the two it is. */
+const NO_SESSION_YET =
+  "VS Code has not created the session yet: a preLaunchTask still runs, or VS Code shows a dialog that needs an answer";
+
 /** What `GET /state` returns. */
 export interface DebugStateReport {
-  /** `waiting`: a browser session is up, but no page fits it yet. `reason` says why. */
+  /** `waiting`: a launch has no session yet, or a browser session has no page that fits. `reason` says why. */
   state: "inactive" | "waiting" | "running" | "stopped";
   threadId: number | null;
   /** Label js-debug gave the followed session. It can lag behind the page, so trust `url`. */
@@ -83,7 +107,10 @@ export class DebugController {
   /** Last URL each browser page reported, keyed by session id. */
   private pageUrls = new Map<string, string>();
 
-  /** Emits `stopped` when a session pauses and `launchFailed` when an adapter refuses to start. */
+  /** Launches VS Code has not finished yet, oldest first. */
+  private pendingLaunches = new Set<PendingLaunch>();
+
+  /** Emits `waitOver` when a session pauses or the last one ends, and `launchFailed` when an adapter refuses to start. */
   private events = new EventEmitter().setMaxListeners(0);
 
   private disposables: vscode.Disposable[] = [];
@@ -129,7 +156,7 @@ export class DebugController {
                 this.events.emit(
                   "launchFailed",
                   session,
-                  msg.body?.error?.format ?? msg.message ?? "The debug adapter refused to start",
+                  readAdapterError(msg),
                 );
               }
             },
@@ -162,16 +189,18 @@ export class DebugController {
 
   /** Drops a session and any paused state recorded for it. */
   private forgetSession(sessionId: string): void {
-    this.sessions.delete(sessionId);
+    const didExist = this.sessions.delete(sessionId);
     this.stoppedThreads.delete(sessionId);
     this.pageUrls.delete(sessionId);
     if (this.activeSessionId === sessionId) this.activeSessionId = null;
+    // Nothing is left that could pause
+    if (didExist && this.sessions.size === 0) this.events.emit("waitOver");
   }
 
   /** Records a pause and wakes up callers of {@link waitForStopped}. */
   private markStopped(sessionId: string, threadId: number): void {
     this.stoppedThreads.set(sessionId, threadId);
-    this.events.emit("stopped");
+    this.events.emit("waitOver");
   }
 
   /**
@@ -203,11 +232,14 @@ export class DebugController {
       };
     }
 
-    const root = this.resolveFollowedRoot();
-    if (!root) return { error: "No active debug session" };
+    const pendingLaunch = this.resolvePendingLaunch();
+    const root = pendingLaunch
+      ? this.findLaunchedRoot(pendingLaunch)
+      : this.resolveFollowedRoot();
+    if (!root) return { error: pendingLaunch ? NO_SESSION_YET : "No active debug session" };
     // Only a browser root can be alive without a session worth talking to
     if (isBrowserSession(root)) return this.pickPage(root);
-    return { session: this.resolveRunningSession() ?? root, threadId: null };
+    return { session: this.pickRunningSession(root), threadId: null };
   }
 
   /** Id of the paused session, preferring the one the user focused in the CALL STACK view. */
@@ -219,6 +251,26 @@ export class DebugController {
       if (this.sessions.has(sessionId)) return sessionId;
     }
     return null;
+  }
+
+  /** Launch the caller most likely asks about: the newest one that is not finished. */
+  private resolvePendingLaunch(): PendingLaunch | undefined {
+    return [...this.pendingLaunches].at(-1);
+  }
+
+  /** Root session a launch created, or undefined while VS Code has not created it. */
+  private findLaunchedRoot(launch: PendingLaunch): vscode.DebugSession | undefined {
+    return [...this.sessions.values()].find((session) => this.isLaunchedBy(launch, session));
+  }
+
+  /** Whether the session is the root of the given launch. */
+  private isLaunchedBy(launch: PendingLaunch, session: vscode.DebugSession): boolean {
+    const isNewRoot = !session.parentSession && !launch.earlierSessionIds.has(session.id);
+    // A compound starts sessions with other names, so compare names only to tell parallel launches apart
+    return (
+      isNewRoot &&
+      (this.pendingLaunches.size < 2 || session.configuration.name === launch.configName)
+    );
   }
 
   /** Session tree to follow: the focused one, else the one that started last. */
@@ -283,12 +335,12 @@ export class DebugController {
     );
   }
 
-  /** Best session outside a browser to talk to while nothing is paused (breakpoint sync, thread listing). */
-  private resolveRunningSession(): vscode.DebugSession | undefined {
+  /** Best session of a tree outside a browser to talk to while nothing is paused (breakpoint sync, thread listing). */
+  private pickRunningSession(root: vscode.DebugSession): vscode.DebugSession {
     const active =
       this.activeSessionId != null ? this.sessions.get(this.activeSessionId) : undefined;
-    if (active) return this.findChildOf(active.id) ?? active;
-    return [...this.sessions.values()].at(-1);
+    const start = active && rootOf(active).id === root.id ? active : root;
+    return this.findChildOf(start.id) ?? start;
   }
 
   /** First direct child of the given session, if js-debug spawned one for a target. */
@@ -345,13 +397,14 @@ export class DebugController {
     }));
 
     if ("error" in target) {
+      const isWaiting = sessions.length > 0 || this.pendingLaunches.size > 0;
       return {
-        state: sessions.length > 0 ? "waiting" : "inactive",
+        state: isWaiting ? "waiting" : "inactive",
         threadId: null,
         sessionName: null,
         url: null,
         // "inactive" already says all there is to say
-        ...(sessions.length > 0 && { reason: target.error }),
+        ...(isWaiting && { reason: target.error }),
         sessions,
       };
     }
@@ -369,14 +422,14 @@ export class DebugController {
    * `GET /state?wait=stopped` calls it.
    *
    * @param timeoutMs - Longest time to wait.
-   * @returns The state at the first pause, or at the time limit when nothing paused.
+   * @returns The state at the first pause, when the last session ends, or at the time limit.
    */
   async waitForStopped(timeoutMs: number): Promise<DebugStateReport> {
     if (this.resolvePausedSessionId() == null) {
       const timeLimit = new AbortController();
       const timer = setTimeout(() => timeLimit.abort(), timeoutMs);
       // `once` rejects at the time limit; the caller then gets the state as it is
-      await once(this.events, "stopped", { signal: timeLimit.signal }).catch(() => undefined);
+      await once(this.events, "waitOver", { signal: timeLimit.signal }).catch(() => undefined);
       clearTimeout(timer);
     }
     return this.getState();
@@ -451,78 +504,114 @@ export class DebugController {
    *
    * `startDebugging` settles only when a browser attach finds its page, or when a
    * person closes VS Code's error dialog. Both can take forever, so the answer
-   * also comes from the adapter's own error and from the configuration's `timeout`.
+   * also comes from the adapter's own error and from a time limit.
    *
    * @returns
    * - `success: true` when the session started
    * - `success: false` with `error` when it did not
-   * - the same plus `pending: true` when it is still waiting; it attaches later by itself
+   * - the same plus `pending: true` when it is still waiting; it starts later by itself
    */
   async launchDebug(
     config: vscode.DebugConfiguration | string,
   ): Promise<{ success: boolean; error?: string; pending?: boolean }> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     const timeoutMs = readLaunchTimeoutMs(config, folder);
-    const earlierSessionIds = new Set(this.sessions.keys());
-    const isFromThisLaunch = (session: vscode.DebugSession): boolean =>
-      !session.parentSession && !earlierSessionIds.has(session.id);
+    const launch: PendingLaunch = {
+      configName: typeof config === "string" ? config : config.name,
+      earlierSessionIds: new Set(this.sessions.keys()),
+    };
+    this.pendingLaunches.add(launch);
 
     let onLaunchFailed: ((session: vscode.DebugSession, error: string) => void) | undefined;
     const adapterError = new Promise<{ success: boolean; error: string }>((resolve) => {
       onLaunchFailed = (session, error) => {
-        if (isFromThisLaunch(session)) resolve({ success: false, error });
+        if (!this.isLaunchedBy(launch, session)) return;
+        // `startDebugging` stays open behind VS Code's error dialog, but this launch is over
+        this.pendingLaunches.delete(launch);
+        resolve({ success: false, error });
       };
       this.events.on("launchFailed", onLaunchFailed);
     });
 
     try {
       const outcome = await withTimeout(
-        Promise.race([
-          adapterError,
-          vscode.debug.startDebugging(folder, config).then((success) =>
-            success ? { success } : { success, error: "VS Code did not start the debug session" },
-          ),
-        ]),
+        Promise.race([adapterError, this.startDebugging(folder, config, launch)]),
         timeoutMs,
       );
       if (outcome) return outcome;
 
-      const root = [...this.sessions.values()].find(isFromThisLaunch);
+      await this.refreshPageUrls();
       return {
         success: false,
         pending: true,
         error:
-          `Not started after ${timeoutMs} ms. ${await this.describeLaunchWait(root)}. ` +
+          `Not started after ${timeoutMs} ms. ${this.describeLaunchWait(launch)}. ` +
           "It keeps waiting: poll GET /state, or cancel with POST /debug/stop. Do not launch again.",
       };
-    } catch (err) {
-      return { success: false, error: String(err) };
     } finally {
       if (onLaunchFailed) this.events.off("launchFailed", onLaunchFailed);
     }
   }
 
-  /** Says what a launch that passed its `timeout` is waiting for. */
-  private async describeLaunchWait(root: vscode.DebugSession | undefined): Promise<string> {
-    if (!root) return "VS Code has not created the session yet (a preLaunchTask may still run)";
+  /** Runs VS Code's launch to its end, however long that takes, and then drops it from the pending ones. */
+  private async startDebugging(
+    folder: vscode.WorkspaceFolder | undefined,
+    config: vscode.DebugConfiguration | string,
+    launch: PendingLaunch,
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const success = await vscode.debug.startDebugging(folder, config);
+      return success
+        ? { success }
+        : { success, error: "VS Code did not start the debug session" };
+    } catch (err) {
+      return { success: false, error: String(err) };
+    } finally {
+      this.pendingLaunches.delete(launch);
+    }
+  }
+
+  /** Says what a launch that passed its time limit is waiting for. Needs fresh page URLs. */
+  private describeLaunchWait(launch: PendingLaunch): string {
+    const root = this.findLaunchedRoot(launch);
+    if (!root) return NO_SESSION_YET;
     if (!isBrowserSession(root)) return "The debug adapter has not answered yet";
-    await this.refreshPageUrls();
     const target = this.pickPage(root);
     return "error" in target ? target.error : "The page is attached, but not ready yet";
   }
 
   /**
-   * Stops the debug session that is paused or followed, also while it still waits for a page.
+   * Stops one debug session: the launch that still waits, else the paused session, else the followed one.
+   * A waiting launch comes first, because its answer tells the caller to cancel it this way.
    */
-  async stopDebugging(): Promise<{ success: boolean }> {
+  async stopDebugging(): Promise<{ success: boolean; error?: string }> {
+    const pendingLaunch = this.resolvePendingLaunch();
+    if (pendingLaunch) return this.cancelLaunch(pendingLaunch);
+
     const pausedId = this.resolvePausedSessionId();
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
     // Stopping a js-debug child leaves the parent running, so stop the root.
     const root = pausedSession ? rootOf(pausedSession) : this.resolveFollowedRoot();
     if (!root) {
-      return { success: false };
+      return { success: false, error: "No active debug session" };
     }
     await vscode.debug.stopDebugging(root);
+    return { success: true };
+  }
+
+  /** Cancels a launch VS Code has not finished, without touching other sessions. */
+  private async cancelLaunch(launch: PendingLaunch): Promise<{ success: boolean; error?: string }> {
+    const root = this.findLaunchedRoot(launch);
+    // Without a session, VS Code can only stop everything at once
+    if (!root && this.sessions.size > 0) {
+      return {
+        success: false,
+        error: `${NO_SESSION_YET}. Cancel it in VS Code, because other sessions are running`,
+      };
+    }
+    // Called without a session, VS Code also cancels a running preLaunchTask
+    await vscode.debug.stopDebugging(root);
+    this.pendingLaunches.delete(launch);
     return { success: true };
   }
 
@@ -613,10 +702,9 @@ export class DebugController {
    * `POST /debug/variables` calls it.
    *
    * @param frameId - Frame to read. Defaults to the top frame.
-   * @param scopeName - Part of a scope name. Without it, scopes the adapter marks
-   *   as expensive (`Global` holds over 1,000 entries in a browser) are left out
-   *   and listed in `omittedScopes`.
-   * @param full - Return whole values, function source included.
+   * @param scopeName - Part of a scope name. Without it, large scopes (see
+   *   {@link isScopeShownByDefault}) are left out and listed in `omittedScopes`.
+   * @param full - Return values as the adapter gives them, function source included.
    */
   async getVariables(
     frameId?: number,
@@ -656,10 +744,10 @@ export class DebugController {
       // Filter by scope name if specified
       const targetScopes = scopeName
         ? scopes.filter((s) => s.name.toLowerCase().includes(scopeName.toLowerCase()))
-        : scopes.filter((s) => !s.expensive);
+        : scopes.filter(isScopeShownByDefault);
       const omittedScopes = scopeName
         ? []
-        : scopes.filter((s) => s.expensive).map((s) => s.name);
+        : scopes.filter((scope) => !targetScopes.includes(scope)).map((scope) => scope.name);
 
       // Get variables for each scope
       const allVars: DebugVariable[] = [];
@@ -718,7 +806,7 @@ export class DebugController {
    * Useful for inspecting objects, arrays, and nested structures.
    *
    * @param variablesReference - Reference from an earlier variables or evaluate answer.
-   * @param full - Return whole values, function source included.
+   * @param full - Return values as the adapter gives them, function source included.
    */
   async expandVariable(
     variablesReference: number,
@@ -800,13 +888,37 @@ function isBrowserSession(session: vscode.DebugSession): boolean {
 
 /** Whether the session is a browser tab, not the js-debug root, an iframe, or a worker. */
 function isPageSession(session: vscode.DebugSession): boolean {
-  if (!session.parentSession || !isBrowserSession(session)) return false;
+  // An extension host's child also has type pwa-chrome, but runs Node.js and has no `location`
+  if (!session.parentSession || !isBrowserSession(rootOf(session))) return false;
   // js-debug names the kind of target in the child's configuration
   const targetType: unknown = session.configuration.__browserTargetType;
   return targetType === undefined || targetType === "page";
 }
 
-/** Launch time limit: the configuration's own `timeout` in milliseconds, else our default. */
+/**
+ * Leaves out scopes the adapter marks as expensive: `Global` holds over 1,000 entries in a browser.
+ * The innermost scope stays, because at the top level of an ES module that is the expensive `Module`.
+ * A lone scope is `Global` itself.
+ */
+function isScopeShownByDefault(
+  scope: { expensive?: boolean },
+  index: number,
+  scopes: ReadonlyArray<unknown>,
+): boolean {
+  return !scope.expensive || (index === 0 && scopes.length > 1);
+}
+
+/** Error text of a failed `launch` or `attach` response, with its `{placeholders}` filled in. */
+function readAdapterError(message: AdapterMessage): string {
+  const error = message.body?.error;
+  if (!error?.format) return message.message ?? "The debug adapter refused to start";
+  return error.format.replace(
+    /\{(\w+)\}/g,
+    (placeholder, name: string) => error.variables?.[name] ?? placeholder,
+  );
+}
+
+/** Launch time limit: js-debug's own `timeout`, else our default. Never longer than MCP clients wait. */
 function readLaunchTimeoutMs(
   config: vscode.DebugConfiguration | string,
   folder: vscode.WorkspaceFolder | undefined,
@@ -818,10 +930,15 @@ function readLaunchTimeoutMs(
           .get<vscode.DebugConfiguration[]>("configurations", [])
           .find((candidate) => candidate.name === config)
       : config;
+  const type = configuration?.type ?? "";
   const timeoutMs: unknown = configuration?.timeout;
-  // js-debug reads 0 as "no limit"; HTTP callers still need an answer
-  return typeof timeoutMs === "number" && timeoutMs > 0
-    ? timeoutMs + LAUNCH_TIMEOUT_GRACE_MS
+  // Other debuggers use other units (lldb-dap: seconds), and js-debug reads 0 as "no limit"
+  const hasUsableTimeout =
+    (BROWSER_SESSION_TYPES.has(type) || NODE_SESSION_TYPES.has(type)) &&
+    typeof timeoutMs === "number" &&
+    timeoutMs > 0;
+  return hasUsableTimeout
+    ? Math.min(timeoutMs + LAUNCH_TIMEOUT_GRACE_MS, MAX_WAIT_MS)
     : DEFAULT_LAUNCH_TIMEOUT_MS;
 }
 

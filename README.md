@@ -107,7 +107,7 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | List breakpoints | `GET /breakpoints` |
 | Launch/attach | `POST /debug/launch {"config":{...}}` or `{"configName":"<launch.json name>"}` |
 | Get state | `GET /state` → `{"state":"stopped","threadId":1,"url":"http://localhost:3000/list",...}` |
-| Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause or at the time limit (max `50000`) |
+| Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`) |
 | Call stack | `GET /debug/callstack` |
 | Variables | `POST /debug/variables {}` (opt: `frameId`, `scope`, `full`) |
 | Evaluate | `POST /debug/evaluate {"expression":"..."}` |
@@ -135,7 +135,7 @@ curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in 
 | `state` | Meaning |
 |---|---|
 | `inactive` | No debug session |
-| `waiting` | A Chrome / Edge session is up, but no attached page matches `urlFilter`. `reason` says what it waits for |
+| `waiting` | A launch is not finished, or no attached Chrome / Edge page matches `urlFilter`. `reason` says what it waits for |
 | `running` | The followed session runs |
 | `stopped` | Paused at a breakpoint |
 
@@ -143,11 +143,11 @@ curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in 
 
 ### Launch time limit
 
-`POST /debug/launch` answers at the latest when the config's `timeout` (milliseconds, default `30000`) passes. If the answer has `"pending": true`, the session is still waiting, for example for you to log in. It attaches by itself once a page matches, so check `GET /state` and do not launch again. `POST /debug/stop` cancels it.
+`POST /debug/launch` answers within about 2 seconds after the config's `timeout` passes, and after 50 seconds at most. `timeout` is in milliseconds and counts for Node.js, Chrome and Edge; without it, and for other debuggers, the limit is 30 seconds. If the answer has `"pending": true`, the launch is still waiting, for example for you to log in. It attaches by itself once a page matches, so check `GET /state` and do not launch again. `POST /debug/stop` cancels the waiting launch and leaves other sessions alone.
 
 ### Variables
 
-Function bodies and long values are cut and marked `"truncated": true`; send `"full": true` to get them whole. Without `scope`, large scopes such as `Global` are left out and named in `omittedScopes`; send `"scope":"Global"` to read one.
+Function bodies and long values are cut and marked `"truncated": true`; send `"full": true` to get them as the debugger gives them. js-debug itself shortens strings inside a scope or object to 1,000 characters; `POST /debug/evaluate` returns the whole string. Without `scope`, large scopes such as `Module` and `Global` are left out and named in `omittedScopes`; send `"scope":"Global"` to read one.
 
 ## Operational notes
 

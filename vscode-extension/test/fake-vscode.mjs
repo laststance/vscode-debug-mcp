@@ -28,7 +28,7 @@ globalThis.fakeVscodeModule = {
     },
     startDebugging: (...args) => fakeVscode.startDebugging(...args),
     stopDebugging: async (session) => {
-      fakeVscode.stoppedSessions.push(session.id);
+      fakeVscode.stoppedSessions.push(session?.id ?? "everything");
     },
   },
   workspace: {
@@ -84,6 +84,16 @@ export function startSession({ id, name = id, type, parentSession, configuration
   const tracker = trackerFactory.createDebugAdapterTracker(session);
   for (const listener of listeners.start) listener(session);
   return { session, emit: (message) => tracker.onDidSendMessage(message) };
+}
+
+/** Ends a session the way VS Code reports it. */
+export function endSession(session) {
+  for (const listener of listeners.terminate) listener(session);
+}
+
+/** Selects a session in the CALL STACK view. */
+export function focusSession(session) {
+  for (const listener of listeners.active) listener(session);
 }
 
 /** Starts a js-debug page session whose URL the test can change through `page.url`. */

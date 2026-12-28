@@ -41,8 +41,8 @@ async function ensureConnected(): Promise<void> {
 
 server.tool(
   "get_debug_state",
-  "Get the current debug state: inactive, waiting (a browser session has no page that matches urlFilter; see reason), running, or stopped at a breakpoint. " +
-    "Also returns the URL of the followed page and all sessions. Set waitForStopped to block until a breakpoint hits instead of polling.",
+  "Get the current debug state: inactive, waiting (a launch is not finished, or no page matches urlFilter; see reason), running, or stopped at a breakpoint. " +
+    "Also returns the URL of the followed page and all sessions. Set waitForStopped to block until a breakpoint hits (or the last session ends) instead of polling.",
   {
     waitForStopped: z.boolean().optional().describe("Wait until the debugger stops or timeoutMs passes, then return the state"),
     timeoutMs: z.number().int().positive().max(50_000).optional().describe("Longest wait in milliseconds, used with waitForStopped (default 15000)"),
@@ -104,7 +104,7 @@ server.tool(
 server.tool(
   "launch_debug",
   "Start a debug session. Provide either a launch.json config name or an inline debug configuration object. " +
-    "Returns an error once the config's timeout passes; with pending: true the session still waits (e.g. for a page that matches urlFilter), so check get_debug_state and do not launch again.",
+    "Answers within 50 seconds; with pending: true the launch still waits (e.g. for a page that matches urlFilter), so check get_debug_state, or cancel with stop_debugging. Do not launch again.",
   {
     configName: z.string().optional().describe("Name of a launch configuration from .vscode/launch.json"),
     config: z.object({
@@ -122,7 +122,7 @@ server.tool(
       url: z.string().optional().describe("Page to open or attach to (chrome, msedge)"),
       urlFilter: z.string().optional().describe("Only follow pages whose URL matches, e.g. 'http://localhost:3000/*' (chrome, msedge)"),
       webRoot: z.string().optional().describe("Absolute path of the folder the web server serves (chrome, msedge)"),
-      timeout: z.number().optional().describe("Milliseconds to wait for the session to start (default 30000)"),
+      timeout: z.number().optional().describe("Milliseconds to wait for the session to start (node, chrome, msedge; default 30000)"),
       // Every debugger has its own options, so pass on the ones not listed here
     }).passthrough().optional().describe("Inline debug configuration"),
   },
@@ -138,7 +138,7 @@ server.tool(
 
 server.tool(
   "stop_debugging",
-  "Stop the currently active debug session",
+  "Stop the debug session, or cancel a launch that still waits",
   {},
   async () => {
     await ensureConnected();
@@ -215,11 +215,11 @@ server.tool(
 
 server.tool(
   "get_variables",
-  "Get variables in the current scope. Long values and function bodies are cut (truncated: true). Large scopes such as Global are left out and listed in omittedScopes. Use expand_variable for children.",
+  "Get variables in the current scope. Long values and function bodies are cut (truncated: true). Large scopes such as Module and Global are left out and listed in omittedScopes. Use expand_variable for children.",
   {
     frameId: z.number().int().optional().describe("Stack frame ID (from get_call_stack). Defaults to the top frame."),
     scope: z.string().optional().describe("Scope name filter (e.g., 'Local', 'Global', 'Closure'). Shows all scopes except the large ones if omitted."),
-    full: z.boolean().optional().describe("Return whole values, including function source"),
+    full: z.boolean().optional().describe("Return values as the debugger gives them, including function source. Use evaluate_expression for a string longer than 1000 characters."),
   },
   async ({ frameId, scope, full }) => {
     await ensureConnected();
@@ -248,7 +248,7 @@ server.tool(
   "Expand a complex variable (object, array) to see its child properties. Use the variablesReference from get_variables or evaluate_expression.",
   {
     variablesReference: z.number().int().describe("The variablesReference ID of the variable to expand (from get_variables or evaluate_expression results)"),
-    full: z.boolean().optional().describe("Return whole values, including function source"),
+    full: z.boolean().optional().describe("Return values as the debugger gives them, including function source. Use evaluate_expression for a string longer than 1000 characters."),
   },
   async ({ variablesReference, full }) => {
     await ensureConnected();

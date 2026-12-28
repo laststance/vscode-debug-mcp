@@ -1,4 +1,4 @@
-/** How long `launchDebug` waits when the debug configuration has no `timeout`. */
+/** How long `launchDebug` waits when the debug configuration has no `timeout` in milliseconds. */
 export const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000;
 
 /**
@@ -10,8 +10,8 @@ export const LAUNCH_TIMEOUT_GRACE_MS = 1_500;
 /** How long `GET /state?wait=stopped` waits when the caller gives no `timeoutMs`. */
 export const DEFAULT_STATE_WAIT_MS = 15_000;
 
-/** Longest `timeoutMs` for `GET /state?wait=stopped`. MCP clients give up on a tool call after 60 seconds. */
-export const MAX_STATE_WAIT_MS = 50_000;
+/** Longest time any request may wait. MCP clients give up on a tool call after 60 seconds. */
+export const MAX_WAIT_MS = 50_000;
 
 /** How long to wait for a page to report its URL. An open `alert()` blocks the answer. */
 export const PAGE_URL_TIMEOUT_MS = 1_000;

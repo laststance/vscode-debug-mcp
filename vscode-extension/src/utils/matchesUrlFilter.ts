@@ -3,6 +3,7 @@
  * and keeps following a page that later leaves it. {@link DebugController} calls it to pick the page to follow.
  *
  * Follows js-debug's own rules: ignores case, protocol, hash and a trailing slash; `*` matches anything.
+ * `file:` URLs compare as decoded paths, so a folder name may hold spaces.
  *
  * @param urlFilter - The `urlFilter` of the debug configuration.
  * @param pageUrl - The URL the page shows now.
@@ -23,9 +24,20 @@ export function matchesUrlFilter(urlFilter: string, pageUrl: string): boolean {
 
 /** Drops the URL parts that js-debug ignores when it compares. */
 function normalizeUrl(url: string): string {
-  return url
+  const isFileUrl = /^file:\/\//i.test(url);
+  const normalizedUrl = url
     .toLowerCase()
     .replace(/^[a-z][a-z\d+.-]*:\/\//, "")
     .replace(/\/?#.*$/, "")
     .replace(/\/$/, "");
+  return isFileUrl ? decodePath(normalizedUrl) : normalizedUrl;
+}
+
+/** Decodes `%20` and the like. Returns the path as it is when a lone `%` makes it invalid. */
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
 }
