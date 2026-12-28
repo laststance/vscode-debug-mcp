@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4
+
+- Security: check the `Host` and `Origin` headers. The bridge answers `403` unless `Host` is `127.0.0.1:<port>` or `localhost:<port>`, and to every request that carries an `Origin` header. Before this, any website could send a cross-origin `POST /debug/launch` and run code as the user, and DNS rebinding could read responses. The MCP server and `curl` work as before ([#4](https://github.com/laststance/vscode-debug-mcp/issues/4)).
+
 ## 0.1.3
 
 - Fix every session-backed endpoint (`call stack`, `variables`, `evaluate`, stepping) failing with `No debugger available, can not send 'stackTrace'` during Chrome and Node debugging. js-debug runs a thread-less parent session plus one child per target and swaps the child on each page navigation, so the single tracked session went stale. Sessions are now tracked in a map, `stopped` events are attributed to the session that emitted them via the tracker's session argument, and `onDidTerminateDebugSession` only forgets the session that actually ended.

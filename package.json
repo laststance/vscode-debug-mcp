@@ -8,6 +8,7 @@
   "scripts": {
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
     "package": "pnpm --filter vscode-debug-mcp-bridge run package",
     "publish:stores": "pnpm run package && op run --env-file=.env.1password -- node scripts/publish-stores.mjs",
     "publish:stores:dry-run": "pnpm run package && node scripts/publish-stores.mjs --dry-run",
