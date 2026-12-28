@@ -2,7 +2,7 @@
 
 ## 0.1.4
 
-- Security: refuse requests from web pages with `403`. The bridge now requires `Host` to be `127.0.0.1:<port>` or `localhost:<port>`, and rejects every request that carries an `Origin` header. Before this, any website could send a cross-origin `POST /debug/launch` and run code as the user, and DNS rebinding could read responses. The MCP server and `curl` work as before ([#4](https://github.com/laststance/vscode-debug-mcp/issues/4)).
+- Security: check the `Host` and `Origin` headers. The bridge answers `403` unless `Host` is `127.0.0.1:<port>` or `localhost:<port>`, and to every request that carries an `Origin` header. Before this, any website could send a cross-origin `POST /debug/launch` and run code as the user, and DNS rebinding could read responses. The MCP server and `curl` work as before ([#4](https://github.com/laststance/vscode-debug-mcp/issues/4)).
 
 ## 0.1.3
 

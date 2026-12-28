@@ -9,8 +9,8 @@ const { version: EXTENSION_VERSION } = require("../package.json") as { version: 
 
 /**
  * HTTP bridge server that exposes DebugController methods as REST endpoints.
- * Runs on localhost only — never exposed externally — and refuses requests that
- * come from a web page (see {@link isLocalClientRequest}).
+ * Runs on localhost only — never exposed externally — and checks `Host` and
+ * `Origin` to keep web pages out (see {@link isLocalClientRequest}).
  * The MCP server communicates with this server to control VSCode debugging.
  *
  * @example
@@ -36,7 +36,7 @@ export class BridgeServer {
       this.server = http.createServer(async (req, res) => {
         res.setHeader("Content-Type", "application/json");
 
-        // Refuse web pages before reading the body: /debug/launch can run code
+        // Check before reading the body: /debug/launch can run code
         if (!isLocalClientRequest(req.headers, this.port)) {
           req.resume();
           res.writeHead(403);

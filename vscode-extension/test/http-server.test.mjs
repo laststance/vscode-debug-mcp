@@ -5,6 +5,7 @@ import { after, before, describe, test } from "node:test";
 
 const require = createRequire(import.meta.url);
 const { BridgeServer } = require("../dist/http-server.js");
+const { isLocalClientRequest } = require("../dist/utils/isLocalClientRequest.js");
 
 const PORT = 17791;
 
@@ -83,6 +84,12 @@ describe("bridge refuses requests that come from a web page", () => {
     // Assert
     assert.equal(viaAddress.status, 200);
     assert.equal(viaName.status, 200);
+  });
+
+  test("a bridge on port 80 accepts the Host header without a port, as HTTP clients send it", () => {
+    assert.equal(isLocalClientRequest({ host: "127.0.0.1" }, 80), true);
+    assert.equal(isLocalClientRequest({ host: "evil.example" }, 80), false);
+    assert.equal(isLocalClientRequest({ host: "127.0.0.1" }, 7779), false);
   });
 
   test("the fetch client of the MCP server can still launch a session", async () => {
