@@ -67,6 +67,7 @@ export function createController() {
 /**
  * Starts a debug session the way VS Code does: tracker first, then the start event.
  * `answers` maps a DAP command to its response, or to a function of the arguments.
+ * `emit` sends a message from the adapter, `receive` one from VS Code to the adapter.
  */
 export function startSession({ id, name = id, type, parentSession, configuration = {}, answers = {} }) {
   const session = {
@@ -83,7 +84,11 @@ export function startSession({ id, name = id, type, parentSession, configuration
   };
   const tracker = trackerFactory.createDebugAdapterTracker(session);
   for (const listener of listeners.start) listener(session);
-  return { session, emit: (message) => tracker.onDidSendMessage(message) };
+  return {
+    session,
+    emit: (message) => tracker.onDidSendMessage(message),
+    receive: (message) => tracker.onWillReceiveMessage(message),
+  };
 }
 
 /** Ends a session the way VS Code reports it. */
