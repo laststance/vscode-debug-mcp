@@ -187,6 +187,13 @@ export class DebugController {
    * - an `error` that says why there is none
    */
   private async resolveTarget(): Promise<DebugTarget | { error: string }> {
+    // A paused session wins whatever its URL is, so save the round trip
+    if (this.resolvePausedSessionId() == null) await this.refreshPageUrls();
+    return this.pickTarget();
+  }
+
+  /** Same as {@link resolveTarget}, for callers that have just called {@link refreshPageUrls}. */
+  private pickTarget(): DebugTarget | { error: string } {
     const pausedId = this.resolvePausedSessionId();
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
     if (pausedSession) {
@@ -199,7 +206,7 @@ export class DebugController {
     const root = this.resolveFollowedRoot();
     if (!root) return { error: "No active debug session" };
     // Only a browser root can be alive without a session worth talking to
-    if (isBrowserSession(root)) return this.resolvePageTarget(root);
+    if (isBrowserSession(root)) return this.pickPage(root);
     return { session: this.resolveRunningSession() ?? root, threadId: null };
   }
 
@@ -227,13 +234,14 @@ export class DebugController {
    * after it navigates away (e.g. to a login host), so we check the URL it shows
    * now instead of trusting that it matched once.
    */
-  private async resolvePageTarget(
-    root: vscode.DebugSession,
-  ): Promise<DebugTarget | { error: string }> {
+  private pickPage(root: vscode.DebugSession): DebugTarget | { error: string } {
     const urlFilter: unknown = root.configuration.urlFilter;
-    const pages = this.listPages(root);
+    // Direct children only, so an iframe or a worker never counts as a page. Oldest first.
+    const pages = [...this.sessions.values()].filter(
+      (session) => session.parentSession?.id === root.id && isPageSession(session),
+    );
 
-    // No filter: any page will do, so skip asking pages for their URL
+    // No filter: any page will do
     if (typeof urlFilter !== "string" || urlFilter === "") {
       const newestPage = pages.at(-1);
       return newestPage
@@ -241,7 +249,6 @@ export class DebugController {
         : { error: "Waiting for the browser to open a page" };
     }
 
-    await this.refreshPageUrls(pages);
     const matchingPage = pages.findLast((page) => {
       const pageUrl = this.pageUrls.get(page.id);
       return pageUrl !== undefined && matchesUrlFilter(urlFilter, pageUrl);
@@ -257,17 +264,10 @@ export class DebugController {
     };
   }
 
-  /** Pages of one browser session, oldest first. Leaves out iframes and workers. */
-  private listPages(root: vscode.DebugSession): vscode.DebugSession[] {
-    return [...this.sessions.values()].filter(
-      (session) => session.parentSession?.id === root.id && isPageSession(session),
-    );
-  }
-
-  /** Asks each page for its current URL. A page that cannot answer keeps its last known URL. */
-  private async refreshPageUrls(pages: vscode.DebugSession[]): Promise<void> {
+  /** Asks every page for its current URL. A page that cannot answer keeps its last known URL. */
+  private async refreshPageUrls(): Promise<void> {
     await Promise.all(
-      pages.map(async (page) => {
+      [...this.sessions.values()].filter(isPageSession).map(async (page) => {
         try {
           const response = await withTimeout(
             page.customRequest("evaluate", { expression: "location.href", context: "watch" }),
@@ -336,8 +336,8 @@ export class DebugController {
    * `GET /state` calls it.
    */
   async getState(): Promise<DebugStateReport> {
-    await this.refreshPageUrls([...this.sessions.values()].filter(isPageSession));
-    const target = await this.resolveTarget();
+    await this.refreshPageUrls();
+    const target = this.pickTarget();
     const sessions = [...this.sessions.values()].map((session) => ({
       id: session.id,
       name: session.name,
@@ -506,7 +506,8 @@ export class DebugController {
   private async describeLaunchWait(root: vscode.DebugSession | undefined): Promise<string> {
     if (!root) return "VS Code has not created the session yet (a preLaunchTask may still run)";
     if (!isBrowserSession(root)) return "The debug adapter has not answered yet";
-    const target = await this.resolvePageTarget(root);
+    await this.refreshPageUrls();
+    const target = this.pickPage(root);
     return "error" in target ? target.error : "The page is attached, but not ready yet";
   }
 
