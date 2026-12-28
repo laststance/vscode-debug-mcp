@@ -1,4 +1,5 @@
 import * as http from "node:http";
+import { DEFAULT_STATE_WAIT_MS, MAX_STATE_WAIT_MS } from "./constants";
 import { DebugController } from "./debug-controller";
 import { isLocalClientRequest } from "./utils/isLocalClientRequest";
 
@@ -63,7 +64,8 @@ export class BridgeServer {
   }
 
   /**
-   * Stops the HTTP server gracefully.
+   * Stops the HTTP server. Cuts open connections, because a caller that waits
+   * for a pause would otherwise keep the port busy for up to {@link MAX_STATE_WAIT_MS}.
    */
   async stop(): Promise<void> {
     return new Promise((resolve) => {
@@ -72,14 +74,17 @@ export class BridgeServer {
         return;
       }
       this.server.close(() => resolve());
+      this.server.closeAllConnections();
     });
   }
 
   private async route(
     method: string,
-    url: string,
+    requestTarget: string,
     body: Record<string, unknown>,
   ): Promise<unknown> {
+    const { pathname: url, searchParams } = new URL(requestTarget, "http://127.0.0.1");
+
     // Health check
     if (url === "/health" && method === "GET") {
       return { status: "ok", version: EXTENSION_VERSION };
@@ -87,7 +92,12 @@ export class BridgeServer {
 
     // Debug state
     if (url === "/state" && method === "GET") {
-      return this.controller.getState();
+      const waitFor = searchParams.get("wait");
+      if (waitFor === null) return this.controller.getState();
+      if (waitFor !== "stopped") {
+        throw new RouteError(400, `Unknown wait value: ${waitFor}. Use wait=stopped`);
+      }
+      return this.controller.waitForStopped(readWaitTimeoutMs(searchParams));
     }
 
     // Breakpoint operations
@@ -155,6 +165,7 @@ export class BridgeServer {
       return this.controller.getVariables(
         body.frameId as number | undefined,
         body.scope as string | undefined,
+        body.full === true,
       );
     }
 
@@ -169,6 +180,7 @@ export class BridgeServer {
     if (url === "/debug/expand" && method === "POST") {
       return this.controller.expandVariable(
         requireNumber(body, "variablesReference"),
+        body.full === true,
       );
     }
 
@@ -206,6 +218,17 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
       }
     });
   });
+}
+
+/** Reads `timeoutMs` of a waiting request, and refuses values the caller's own HTTP timeout would cut short. */
+function readWaitTimeoutMs(searchParams: URLSearchParams): number {
+  const rawTimeout = searchParams.get("timeoutMs");
+  if (rawTimeout === null) return DEFAULT_STATE_WAIT_MS;
+  const timeoutMs = Number(rawTimeout);
+  if (!(timeoutMs > 0 && timeoutMs <= MAX_STATE_WAIT_MS)) {
+    throw new RouteError(400, `timeoutMs must be between 1 and ${MAX_STATE_WAIT_MS}`);
+  }
+  return timeoutMs;
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {

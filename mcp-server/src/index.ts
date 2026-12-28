@@ -20,7 +20,7 @@ const client = new VSCodeClient(port);
 
 const server = new McpServer({
   name: "vscode-debugger",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
 // ─── Connection check helper ─────────────────────────────────────────
@@ -31,7 +31,8 @@ async function ensureConnected(): Promise<void> {
     throw new Error(
       "VSCode Debug MCP Bridge extension is not running. " +
       "Please open VSCode and ensure the 'Debug MCP Bridge' extension is installed and activated. " +
-      "You can manually start it via Command Palette: 'Debug MCP Bridge: Start Server'.",
+      "The 'Debug MCP' item in the VSCode status bar shows whether it is stopped and why; click it to start. " +
+      "You can also start it via Command Palette: 'Debug MCP Bridge: Start Server'.",
     );
   }
 }
@@ -40,11 +41,20 @@ async function ensureConnected(): Promise<void> {
 
 server.tool(
   "get_debug_state",
-  "Get the current debug state (inactive, running, or stopped at breakpoint)",
-  {},
-  async () => {
+  "Get the current debug state: inactive, waiting (a browser session has no page that matches urlFilter; see reason), running, or stopped at a breakpoint. " +
+    "Also returns the URL of the followed page and all sessions. Set waitForStopped to block until a breakpoint hits instead of polling.",
+  {
+    waitForStopped: z.boolean().optional().describe("Wait until the debugger stops or timeoutMs passes, then return the state"),
+    timeoutMs: z.number().int().positive().max(50_000).optional().describe("Longest wait in milliseconds, used with waitForStopped (default 15000)"),
+  },
+  async ({ waitForStopped, timeoutMs }) => {
     await ensureConnected();
-    const state = await client.get("/state");
+    const query = new URLSearchParams();
+    if (waitForStopped) {
+      query.set("wait", "stopped");
+      if (timeoutMs !== undefined) query.set("timeoutMs", String(timeoutMs));
+    }
+    const state = await client.get(waitForStopped ? `/state?${query}` : "/state");
     return { content: [{ type: "text", text: JSON.stringify(state, null, 2) }] };
   },
 );
@@ -93,7 +103,8 @@ server.tool(
 
 server.tool(
   "launch_debug",
-  "Start a debug session. Provide either a launch.json config name or an inline debug configuration object.",
+  "Start a debug session. Provide either a launch.json config name or an inline debug configuration object. " +
+    "Returns an error once the config's timeout passes; with pending: true the session still waits (e.g. for a page that matches urlFilter), so check get_debug_state and do not launch again.",
   {
     configName: z.string().optional().describe("Name of a launch configuration from .vscode/launch.json"),
     config: z.object({
@@ -108,7 +119,12 @@ server.tool(
       runtimeArgs: z.array(z.string()).optional().describe("Arguments for the runtime executable"),
       port: z.number().optional().describe("Port to attach to (for attach requests)"),
       stopOnEntry: z.boolean().optional().describe("Stop at the first line of the program"),
-    }).optional().describe("Inline debug configuration"),
+      url: z.string().optional().describe("Page to open or attach to (chrome, msedge)"),
+      urlFilter: z.string().optional().describe("Only follow pages whose URL matches, e.g. 'http://localhost:3000/*' (chrome, msedge)"),
+      webRoot: z.string().optional().describe("Absolute path of the folder the web server serves (chrome, msedge)"),
+      timeout: z.number().optional().describe("Milliseconds to wait for the session to start (default 30000)"),
+      // Every debugger has its own options, so pass on the ones not listed here
+    }).passthrough().optional().describe("Inline debug configuration"),
   },
   async ({ configName, config }) => {
     await ensureConnected();
@@ -199,14 +215,15 @@ server.tool(
 
 server.tool(
   "get_variables",
-  "Get variables in the current scope. Optionally specify a frame ID and scope name.",
+  "Get variables in the current scope. Long values and function bodies are cut (truncated: true). Large scopes such as Global are left out and listed in omittedScopes. Use expand_variable for children.",
   {
     frameId: z.number().int().optional().describe("Stack frame ID (from get_call_stack). Defaults to the top frame."),
-    scope: z.string().optional().describe("Scope name filter (e.g., 'Local', 'Global', 'Closure'). Shows all scopes if omitted."),
+    scope: z.string().optional().describe("Scope name filter (e.g., 'Local', 'Global', 'Closure'). Shows all scopes except the large ones if omitted."),
+    full: z.boolean().optional().describe("Return whole values, including function source"),
   },
-  async ({ frameId, scope }) => {
+  async ({ frameId, scope, full }) => {
     await ensureConnected();
-    const result = await client.post("/debug/variables", { frameId, scope });
+    const result = await client.post("/debug/variables", { frameId, scope, full });
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -231,10 +248,11 @@ server.tool(
   "Expand a complex variable (object, array) to see its child properties. Use the variablesReference from get_variables or evaluate_expression.",
   {
     variablesReference: z.number().int().describe("The variablesReference ID of the variable to expand (from get_variables or evaluate_expression results)"),
+    full: z.boolean().optional().describe("Return whole values, including function source"),
   },
-  async ({ variablesReference }) => {
+  async ({ variablesReference, full }) => {
     await ensureConnected();
-    const result = await client.post("/debug/expand", { variablesReference });
+    const result = await client.post("/debug/expand", { variablesReference, full });
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );

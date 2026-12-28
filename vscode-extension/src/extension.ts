@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
+import { BridgeStatus } from "./bridge-status";
 import { DebugController } from "./debug-controller";
 import { BridgeServer } from "./http-server";
+import { describeStartError } from "./utils/describeStartError";
 
 let bridgeServer: BridgeServer | null = null;
 const debugController = new DebugController();
@@ -12,6 +14,7 @@ const debugController = new DebugController();
  */
 export function activate(context: vscode.ExtensionContext): void {
   debugController.activate(context);
+  const status = new BridgeStatus(context);
 
   const startServer = async () => {
     if (bridgeServer) {
@@ -25,13 +28,14 @@ export function activate(context: vscode.ExtensionContext): void {
     bridgeServer = new BridgeServer(debugController, port);
     try {
       await bridgeServer.start();
+      status.showRunning(port);
       vscode.window.showInformationMessage(
         `Debug MCP Bridge started on port ${port}`,
       );
     } catch (err) {
-      vscode.window.showErrorMessage(
-        `Failed to start Debug MCP Bridge: ${err}`,
-      );
+      const reason = describeStartError(err, port);
+      status.showFailed(reason);
+      vscode.window.showErrorMessage(`Failed to start Debug MCP Bridge: ${reason}`);
       bridgeServer = null;
     }
   };
@@ -43,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     await bridgeServer.stop();
     bridgeServer = null;
+    status.showStopped();
     vscode.window.showInformationMessage("Debug MCP Bridge stopped.");
   };
 

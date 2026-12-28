@@ -101,3 +101,56 @@ describe("bridge refuses requests that come from a web page", () => {
     assert.deepEqual(launchedConfigs, [{ type: "node", request: "launch", name: "x" }]);
   });
 });
+
+describe("GET /state?wait=stopped holds the answer until a pause", () => {
+  const PORT_FOR_WAIT = 17792;
+  const waits = [];
+  const controller = {
+    waitForStopped: (timeoutMs) => {
+      waits.push(timeoutMs);
+      return timeoutMs === 40_000 ? new Promise(() => {}) : Promise.resolve({ state: "stopped" });
+    },
+  };
+  const server = new BridgeServer(controller, PORT_FOR_WAIT);
+  const base = `http://127.0.0.1:${PORT_FOR_WAIT}`;
+
+  before(() => server.start());
+  after(() => server.stop());
+
+  test("the caller's time limit is used, and 15 seconds without one", async () => {
+    // Arrange
+    waits.length = 0;
+
+    // Act
+    const withLimit = await fetch(`${base}/state?wait=stopped&timeoutMs=300`);
+    await fetch(`${base}/state?wait=stopped`);
+
+    // Assert
+    assert.deepEqual(await withLimit.json(), { state: "stopped" });
+    assert.deepEqual(waits, [300, 15_000]);
+  });
+
+  test("a wait value or time limit the bridge cannot honor is refused", async () => {
+    // Act
+    const unknownWait = await fetch(`${base}/state?wait=running`);
+    const tooLong = await fetch(`${base}/state?wait=stopped&timeoutMs=60000`);
+    const notANumber = await fetch(`${base}/state?wait=stopped&timeoutMs=soon`);
+
+    // Assert
+    assert.deepEqual([unknownWait.status, tooLong.status, notANumber.status], [400, 400, 400]);
+  });
+
+  test("Stop Server does not hang on a caller that still waits", async () => {
+    // Arrange
+    const secondServer = new BridgeServer(controller, 17793);
+    await secondServer.start();
+    const waiting = fetch("http://127.0.0.1:17793/state?wait=stopped&timeoutMs=40000").catch(() => "cut");
+    while (waits.at(-1) !== 40_000) await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Act
+    await secondServer.stop();
+
+    // Assert
+    assert.equal(await waiting, "cut");
+  });
+});
