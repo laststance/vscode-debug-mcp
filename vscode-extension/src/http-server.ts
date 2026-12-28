@@ -1,5 +1,6 @@
 import * as http from "node:http";
 import { DebugController } from "./debug-controller";
+import { isLocalClientRequest } from "./utils/isLocalClientRequest";
 
 // Read from the manifest so /health can be used to confirm which build is live
 // after reinstalling the extension.
@@ -7,7 +8,8 @@ const { version: EXTENSION_VERSION } = require("../package.json") as { version: 
 
 /**
  * HTTP bridge server that exposes DebugController methods as REST endpoints.
- * Runs on localhost only — never exposed externally.
+ * Runs on localhost only — never exposed externally — and refuses requests that
+ * come from a web page (see {@link isLocalClientRequest}).
  * The MCP server communicates with this server to control VSCode debugging.
  *
  * @example
@@ -32,6 +34,14 @@ export class BridgeServer {
     return new Promise((resolve, reject) => {
       this.server = http.createServer(async (req, res) => {
         res.setHeader("Content-Type", "application/json");
+
+        // Refuse web pages before reading the body: /debug/launch can run code
+        if (!isLocalClientRequest(req.headers, this.port)) {
+          req.resume();
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "Forbidden: use 127.0.0.1 or localhost, without an Origin header" }));
+          return;
+        }
 
         try {
           const body = await readBody(req);

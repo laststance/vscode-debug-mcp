@@ -41,7 +41,7 @@ Pair it with the [`vscode-debug-mcp`](https://www.npmjs.com/package/vscode-debug
 
 ## Notes
 
-- The server listens on `127.0.0.1` only; nothing is exposed externally.
+- The server listens on `127.0.0.1` only; nothing is exposed externally. Requests from web pages get `403`.
 - One window owns the port: with multiple VS Code windows open, the first to activate binds `7779`. Stop/start the bridge from the Command Palette in the window you want to control.
 - Start the bridge before launching a debug session — sessions created earlier are re-synced on a best-effort basis.
 
