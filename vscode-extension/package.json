@@ -49,6 +49,8 @@
         "debugMcpBridge.port": {
           "type": "number",
           "default": 7779,
+          "minimum": 1,
+          "maximum": 65535,
           "description": "Port for the HTTP bridge server"
         }
       }

@@ -132,7 +132,7 @@ curl -s http://127.0.0.1:7779/state   # poll until "stopped"
 - **One window owns the port.** The bridge binds `7779` per VS Code window; with multiple windows open, the first to activate wins. Paused files open in the owning window. Find the owner with `ps -p $(lsof -t -iTCP:7779 -sTCP:LISTEN) -o command=` (the workspace name appears in the process title), then stop/start the bridge via the Command Palette in the window you want.
 - **Start the bridge before launching debug sessions.** The DAP tracker only observes sessions created after the bridge is running. If state looks stale after IDE-driven steps, call `GET /state` to re-sync.
 - **Single session (current limitation).** Only the active debug session is tracked. Multi-session setups (e.g. Next.js server + client) follow the focused session — see [TODO.md](TODO.md).
-- The bridge listens on `127.0.0.1` only and is never exposed externally. It also refuses web pages: a request with an `Origin` header, or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.
+- The bridge listens on `127.0.0.1` only and is never exposed externally. A request with an `Origin` header (every cross-origin POST from a web page), or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.
 
 ## Development
 
