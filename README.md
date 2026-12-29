@@ -176,16 +176,27 @@ node chrome-attach-test.mjs
 
 ## Releasing
 
-```bash
-# VS Code Marketplace + Open VSX (PATs injected via 1Password)
-pnpm publish:stores:dry-run
-pnpm publish:stores
+### Extension
 
-# npm (mcp-server)
+The [Release workflow](.github/workflows/release.yml) publishes the same VSIX to the VS Code Marketplace and Open VSX with trusted publishing (OIDC), so it needs no stored token.
+
+1. Open a pull request titled `chore(release): vscode-debug-mcp-bridge@<version>` that updates `version` in `vscode-extension/package.json` and adds a `## <version>` entry to `vscode-extension/CHANGELOG.md`.
+2. Merge it and keep the title. The title starts the release.
+3. Approve the `release` environment on the run page. The workflow then publishes to both stores and creates the `vscode-debug-mcp-bridge@<version>` tag and GitHub Release.
+
+If a job fails, use **Re-run failed jobs**; a store that already has the version is skipped. To check the sign-in to both stores without publishing, run `gh workflow run release.yml --ref main`.
+
+Both stores trust only `release.yml` in the `release` environment of this repository. Renaming either one stops publishing until the store settings match again.
+
+If the workflow cannot publish, `pnpm publish:stores` publishes from a maintainer machine. `.env.1password` maps `VSCE_PAT` / `OVSX_PAT` to 1Password items, and `op run` injects them. Microsoft [retires global Personal Access Tokens on January 27, 2027](https://devblogs.microsoft.com/devops/retirement-of-global-personal-access-tokens-in-azure-devops/), so `VSCE_PAT` stops working then.
+
+### MCP server
+
+```bash
 pnpm publish:npm
 ```
 
-`.env.1password` maps `VSCE_PAT` / `OVSX_PAT` to 1Password items (`op run` injects them at publish time). The npm publish uses your logged-in npm account (`npm login` first).
+This uses your logged-in npm account (`npm login` first).
 
 ## License
 
