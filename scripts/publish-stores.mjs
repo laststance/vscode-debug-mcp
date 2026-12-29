@@ -54,4 +54,4 @@ function run(command, args) {
 }
 
 run("pnpm", ["--filter", "vscode-debug-mcp-bridge", "exec", "vsce", "publish", "--packagePath", vsixName]);
-run("pnpm", ["dlx", "ovsx", "publish", vsixAbsolutePath]);
+run("pnpm", ["--filter", "vscode-debug-mcp-bridge", "exec", "ovsx", "publish", vsixAbsolutePath]);

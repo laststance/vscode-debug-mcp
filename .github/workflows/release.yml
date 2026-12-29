@@ -1,0 +1,152 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  # Signs in to both stores with the version they already have, so it uploads nothing.
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    # Only a release commit publishes: a merged PR titled e.g. "chore(release): vscode-debug-mcp-bridge@0.2.2".
+    # A merge commit carries the PR title in its body, so the title can be on any line.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, 'chore(release): vscode-debug-mcp-bridge@')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Check the version
+        id: version
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./vscode-extension/package.json').version")"
+
+          # git ls-remote exits with 2 when the tag does not exist; any other failure must stop the release.
+          tag_status=0
+          git ls-remote --exit-code --tags origin "refs/tags/vscode-debug-mcp-bridge@${version}" >/dev/null || tag_status=$?
+          if [ "$tag_status" -ne 0 ] && [ "$tag_status" -ne 2 ]; then
+            echo "::error::Could not read the tags of this repository."
+            exit 1
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            # Without this, a manual run could publish a version that has no release commit.
+            if [ "$tag_status" -eq 2 ]; then
+              echo "::error::A manual run only checks a released version, but vscode-debug-mcp-bridge@${version} has no tag."
+              exit 1
+            fi
+          else
+            if [ "$tag_status" -eq 0 ]; then
+              echo "::error::vscode-debug-mcp-bridge@${version} is already released."
+              exit 1
+            fi
+            title="$(grep -m 1 '^chore(release): vscode-debug-mcp-bridge@' <<<"$COMMIT_MESSAGE" || true)"
+            # A squash merge appends the PR number to the title.
+            requested="$(sed -E 's/^chore\(release\): vscode-debug-mcp-bridge@//; s/ \(#[0-9]+\)$//' <<<"$title")"
+            if [ "$requested" != "$version" ]; then
+              echo "::error::The release commit names '${requested}', but vscode-extension/package.json is ${version}."
+              exit 1
+            fi
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+      # The commit time makes a rerun build the same bytes, so both stores and the GitHub Release always match.
+      - run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >>"$GITHUB_ENV"
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm run package
+      # Runs after packaging, which would otherwise put release-notes.md into the VSIX.
+      - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v heading="## ${VERSION}" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found
+          ' vscode-extension/CHANGELOG.md >release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::vscode-extension/CHANGELOG.md has no entry for ${VERSION}."
+            exit 1
+          fi
+          cat >>release-notes.md <<EOF
+
+          ## Install
+
+          - [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=laststance.vscode-debug-mcp-bridge)
+          - [Open VSX](https://open-vsx.org/extension/laststance/vscode-debug-mcp-bridge)
+          - Or download \`vscode-debug-mcp-bridge-${VERSION}.vsix\` below and run **Extensions: Install from VSIX...**
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            vscode-extension/vscode-debug-mcp-bridge-${{ steps.version.outputs.version }}.vsix
+            release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Waits for a maintainer's approval. Both stores trust this workflow only inside this environment.
+    environment: release
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # trusted publishing (OIDC) on both stores; no VSCE_PAT or OVSX_PAT
+    env:
+      VSIX: vscode-debug-mcp-bridge-${{ needs.package.outputs.version }}.vsix
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      # --skip-duplicate lets "Re-run failed jobs" continue after only one store accepted the VSIX.
+      - name: Publish to the VS Code Marketplace
+        run: pnpm --filter vscode-debug-mcp-bridge exec vsce publish --oidc --skip-duplicate --packagePath "$VSIX"
+      - name: Publish to Open VSX
+        run: pnpm --filter vscode-debug-mcp-bridge exec ovsx publish --trusted-publishing --skip-duplicate --packagePath "$VSIX"
+
+  github-release:
+    # A manual run has nothing new to release.
+    if: github.event_name == 'push'
+    needs: [package, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and the GitHub Release
+      id-token: write # sign the provenance attestation
+      attestations: write # store the provenance attestation
+    env:
+      # mcp-server has its own version on npm, so the tag names the package.
+      TAG: vscode-debug-mcp-bridge@${{ needs.package.outputs.version }}
+      VSIX: vscode-extension/vscode-debug-mcp-bridge-${{ needs.package.outputs.version }}.vsix
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.VSIX }}
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$TAG" "$VSIX"
+          --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
