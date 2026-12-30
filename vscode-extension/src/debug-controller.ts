@@ -468,16 +468,18 @@ export class DebugController {
    * @returns The state at the first pause, when the last session ends, or at the time limit.
    */
   async waitForStopped(timeoutMs: number): Promise<DebugStateReport> {
+    const waiting = new AbortController();
+    const timer = setTimeout(() => waiting.abort(), timeoutMs);
+    // Listen before the first await, or we miss a session that ends meanwhile.
+    // `once` rejects at the time limit; the caller then gets the state as it is
+    const waitOver = once(this.events, "waitOver", { signal: waiting.signal }).catch(() => undefined);
     await this.refreshUntrackedSessions();
     if (this.resolvePausedSessionId() == null) {
-      const waiting = new AbortController();
-      const timer = setTimeout(() => waiting.abort(), timeoutMs);
       void this.pollUntrackedSessions(waiting.signal);
-      // `once` rejects at the time limit; the caller then gets the state as it is
-      await once(this.events, "waitOver", { signal: waiting.signal }).catch(() => undefined);
-      clearTimeout(timer);
-      waiting.abort();
+      await waitOver;
     }
+    clearTimeout(timer);
+    waiting.abort();
     return this.getState();
   }
 

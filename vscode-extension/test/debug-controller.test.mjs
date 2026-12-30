@@ -416,7 +416,8 @@ describe("waiting for a breakpoint without polling", () => {
     assert.equal(state.url, "https://app.example/projects");
   });
 
-  test("the wait ends when the program ends, because nothing is left that could pause", async () => {
+  // The time limit fails the test when the wait misses the end and runs to its own limit
+  test("the wait ends when the program ends, because nothing is left that could pause", { timeout: 5_000 }, async () => {
     // Arrange
     const controller = createController();
     const { session } = startSession({ id: "root", type: "pwa-node" });
@@ -499,6 +500,20 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.equal(state.state, "running");
+  });
+
+  test("a wait ends when the earlier program ends", { timeout: 5_000 }, async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [] });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const waiting = controller.waitForStopped(60_000);
+    endSession(earlier.session);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "inactive");
   });
 
   test("an earlier session is followed once the user focuses it", async () => {
