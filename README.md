@@ -33,7 +33,7 @@ The bridge is not tied to the skill: any agent that speaks MCP or can run `curl`
 From the Marketplace / Open VSX (search "Debug MCP Bridge"), or from a local build:
 
 ```bash
-code --install-extension vscode-debug-mcp-bridge-0.1.0.vsix   # cursor --install-extension works too
+code --install-extension vscode-debug-mcp-bridge-<version>.vsix   # cursor --install-extension works too
 ```
 
 The bridge auto-starts when a window opens and binds `127.0.0.1:7779` (change via the `debugMcpBridge.port` setting). Command Palette: `Debug MCP Bridge: Start Server` / `Stop Server`.
@@ -81,8 +81,8 @@ Optional: set a custom bridge port with the `VSCODE_DEBUG_PORT` env var (default
 | `set_breakpoint` | Set a breakpoint (optional condition / hit count / logpoint) |
 | `remove_breakpoint` | Remove breakpoints at a file:line |
 | `list_breakpoints` | List all breakpoints |
-| `launch_debug` | Start a debug session (inline config or launch.json name); answers once `timeout` passes |
-| `stop_debugging` | Stop the active debug session |
+| `launch_debug` | Start a debug session (inline config or launch.json name); answers when it starts or fails, or once `timeout` passes |
+| `stop_debugging` | Stop the debug session, or cancel a launch that still waits |
 | `debug_continue` | Continue execution |
 | `debug_step_over` | Step over next statement |
 | `debug_step_into` | Step into function call |
@@ -110,11 +110,11 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`) |
 | Call stack | `GET /debug/callstack` |
 | Variables | `POST /debug/variables {}` (opt: `frameId`, `scope`, `full`) |
-| Evaluate | `POST /debug/evaluate {"expression":"..."}` |
+| Evaluate | `POST /debug/evaluate {"expression":"..."}` (opt: `frameId`, `context`) |
 | Expand variable | `POST /debug/expand {"variablesReference":N}` (opt: `full`) |
 | Continue / step | `POST /debug/continue`, `/debug/stepOver`, `/debug/stepInto`, `/debug/stepOut`, `/debug/pause` |
 | Threads | `GET /debug/threads` |
-| Detach | `POST /debug/stop` |
+| Stop the session, or cancel a waiting launch | `POST /debug/stop` |
 
 Example — attach to a running Chrome and break on a click handler:
 
@@ -152,7 +152,7 @@ Function bodies and long values are cut and marked `"truncated": true`; send `"f
 ## Operational notes
 
 - **One window owns the port.** The bridge binds `7779` per VS Code window; with multiple windows open, the first to activate wins. Paused files open in the owning window. Find the owner with `ps -p $(lsof -t -iTCP:7779 -sTCP:LISTEN) -o command=` (the workspace name appears in the process title), then stop/start the bridge via the Command Palette in the window you want.
-- **Start the bridge before launching debug sessions.** The DAP tracker only observes sessions created after the bridge is running. If the extension was installed, enabled or updated during a debug session, its state can go stale. Restart that session ([#19](https://github.com/laststance/vscode-debug-mcp/issues/19)).
+- **The bridge can start during a debug session**, for example when you install the extension while a program is paused. VS Code sends it no events for that session, so it asks the debugger for the state on every request. VS Code also names only the focused session, so any other earlier session appears in `sessions` once you select it in the CALL STACK view.
 - **Chrome / Edge: the bridge follows the newest page that matches `urlFilter`.** When the page leaves for a login host, the state turns to `waiting`, and back to `running` when it returns. No new launch needed.
 - **webpack dev server: breakpoints in the first render of a lazily loaded page hit from 0.2.1 on.** js-debug alone misses them ([microsoft/vscode-js-debug#2564](https://github.com/microsoft/vscode-js-debug/issues/2564)), so the bridge tells it to pause at the start of the module and bind them. Set `webRoot` to the app's folder or a folder above it. No other option or helper breakpoint is needed.
 - **Several paused sessions (current limitation).** The bridge tracks every debug session and talks to the paused one. When two pause at the same time (e.g. Next.js server + client), it talks to the focused one, and a request cannot name another ([#20](https://github.com/laststance/vscode-debug-mcp/issues/20)).
@@ -172,6 +172,9 @@ cd e2e && node e2e-test.mjs
 
 # Chrome attach E2E (also requires Chrome with --remote-debugging-port=9222)
 node chrome-attach-test.mjs
+
+# Late activation E2E (starts its own VS Code; run pnpm package first)
+node late-activation-test.mjs
 ```
 
 ## Releasing

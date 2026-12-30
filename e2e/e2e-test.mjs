@@ -4,7 +4,7 @@
  * End-to-end test for the VSCode Debug MCP Bridge.
  *
  * Prerequisites:
- * 1. VSCode is open with the test-project folder
+ * 1. VSCode is open with this repository
  * 2. The Debug MCP Bridge extension is installed and active
  *
  * This test verifies:

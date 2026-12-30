@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   createController,
+  createEarlierSession,
   endSession,
   fakeVscode,
   focusSession,
@@ -415,7 +416,8 @@ describe("waiting for a breakpoint without polling", () => {
     assert.equal(state.url, "https://app.example/projects");
   });
 
-  test("the wait ends when the program ends, because nothing is left that could pause", async () => {
+  // The time limit fails the test when the wait misses the end and runs to its own limit
+  test("the wait ends when the program ends, because nothing is left that could pause", { timeout: 5_000 }, async () => {
     // Arrange
     const controller = createController();
     const { session } = startSession({ id: "root", type: "pwa-node" });
@@ -439,6 +441,186 @@ describe("waiting for a breakpoint without polling", () => {
 
     // Assert
     assert.equal(state.state, "running");
+  });
+});
+
+describe("a session that ran before the extension activated keeps a correct state", () => {
+  test("state stays stopped after a step that pauses on the next line", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [1] });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const step = await controller.stepOver();
+    const state = await controller.getState();
+
+    // Assert
+    assert.deepEqual(step, { success: true });
+    assert.equal(state.state, "stopped");
+    assert.equal(state.threadId, 1);
+  });
+
+  test("state turns to running after Continue in the VS Code UI", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [1] });
+    const controller = createController({ activeSession: earlier.session });
+    assert.equal((await controller.getState()).state, "stopped");
+
+    // Act
+    earlier.pausedThreads.clear();
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.equal(state.threadId, null);
+  });
+
+  test("a wait ends when someone pauses the program in the VS Code UI", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [] });
+    const controller = createController({ activeSession: earlier.session });
+    assert.equal((await controller.getState()).state, "running");
+
+    // Act
+    const waiting = controller.waitForStopped(5_000);
+    earlier.pausedThreads.add(1);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "stopped");
+  });
+
+  test("a wait returns the running state at its time limit", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [] });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const state = await controller.waitForStopped(20);
+
+    // Assert
+    assert.equal(state.state, "running");
+  });
+
+  test("a wait ends when the earlier program ends", { timeout: 5_000 }, async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [] });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const waiting = controller.waitForStopped(60_000);
+    endSession(earlier.session);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "inactive");
+  });
+
+  test("an earlier session is followed once the user focuses it", async () => {
+    // Arrange
+    const controller = createController();
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [1] });
+
+    // Act
+    focusSession(earlier.session);
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.state, "stopped");
+    assert.equal(state.sessionName, "earlier");
+  });
+
+  test("the stepped thread stays selected when the debugger pauses all threads", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", threadIds: [1, 5], pausedThreads: [5] });
+    const controller = createController({ activeSession: earlier.session });
+    assert.equal((await controller.getState()).threadId, 5);
+
+    // Act
+    await controller.stepOver();
+    earlier.pausedThreads.add(1);
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.threadId, 5);
+  });
+
+  test("the paused child is found although its js-debug parent has no threads", async () => {
+    // Arrange
+    const parent = createEarlierSession({
+      id: "parent",
+      answers: {
+        threads: () => {
+          throw new Error("Unknown request: threads");
+        },
+      },
+    });
+    const child = createEarlierSession({
+      id: "child",
+      parentSession: parent.session,
+      pausedThreads: [1],
+    });
+    const controller = createController({ activeSession: child.session });
+
+    // Act
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.state, "stopped");
+    assert.equal(state.sessionName, "child");
+  });
+
+  test("state answers although the debug adapter never does", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: { threads: () => new Promise(() => {}) },
+    });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const answer = controller.getState();
+    context.mock.timers.tick(1_000);
+    const state = await answer;
+
+    // Assert
+    assert.equal(state.state, "running");
+  });
+
+  test("stop ends the paused earlier session, not the running one", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [1] });
+    const controller = createController({ activeSession: earlier.session });
+    const { session: later } = startSession({ id: "later", type: "pwa-node" });
+    focusSession(later);
+
+    // Act
+    await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["earlier"]);
+  });
+
+  test("a session that started after activation gets no extra requests", async () => {
+    // Arrange
+    const controller = createController();
+    const requests = [];
+    const record = (command) => () => {
+      requests.push(command);
+      return {};
+    };
+    startSession({
+      id: "later",
+      type: "pwa-node",
+      answers: { threads: record("threads"), stackTrace: record("stackTrace") },
+    });
+
+    // Act
+    await controller.getState();
+
+    // Assert
+    assert.deepEqual(requests, []);
   });
 });
 

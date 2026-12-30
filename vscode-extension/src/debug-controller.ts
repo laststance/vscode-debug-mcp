@@ -1,10 +1,13 @@
 import { EventEmitter, once } from "node:events";
+import { setTimeout as sleep } from "node:timers/promises";
 import * as vscode from "vscode";
 import {
   DEFAULT_LAUNCH_TIMEOUT_MS,
   LAUNCH_TIMEOUT_GRACE_MS,
   MAX_WAIT_MS,
   PAGE_URL_TIMEOUT_MS,
+  THREAD_STATE_TIMEOUT_MS,
+  UNTRACKED_SESSION_POLL_MS,
 } from "./constants";
 import { matchesUrlFilter } from "./utils/matchesUrlFilter";
 import { type DebugVariable, shortenVariable } from "./utils/shortenVariable";
@@ -102,6 +105,15 @@ export class DebugController {
   /** Thread each paused session stopped on. A missing entry means that session is running. */
   private stoppedThreads = new Map<string, number>();
 
+  /**
+   * Sessions whose events we receive. VS Code asks for a tracker only when a session
+   * starts, so a session from before the activation is never in here.
+   */
+  private trackedSessionIds = new Set<string>();
+
+  /** Thread an untracked session last paused on. A step keeps following it when all threads pause. */
+  private lastPausedThreads = new Map<string, number>();
+
   /** Session VS Code currently focuses. In js-debug this is often the thread-less parent. */
   private activeSessionId: string | null = null;
 
@@ -143,6 +155,7 @@ export class DebugController {
       vscode.debug.registerDebugAdapterTrackerFactory("*", {
         createDebugAdapterTracker: (session: vscode.DebugSession) => {
           this.sessions.set(session.id, session);
+          this.trackedSessionIds.add(session.id);
           const webRoot: unknown = rootOf(session).configuration.webRoot;
           const webpackEntryBreakpoints =
             isPageSession(session) && typeof webRoot === "string"
@@ -176,8 +189,8 @@ export class DebugController {
     context.subscriptions.push(...this.disposables);
 
     // Handle the case where a debug session is already active when the extension
-    // activates (e.g., user started the bridge AFTER F5). The onDidStartDebugSession
-    // event has already fired and won't replay, so we sync state from the live API.
+    // activates (e.g., the user installs it AFTER F5). The onDidStartDebugSession
+    // event has already fired and won't replay. refreshUntrackedSessions reads its state.
     const existingSession = vscode.debug.activeDebugSession;
     if (existingSession) {
       this.activeSessionId = existingSession.id;
@@ -190,7 +203,6 @@ export class DebugController {
       ) {
         this.sessions.set(session.id, session);
       }
-      void this.syncStoppedState();
     }
   }
 
@@ -198,6 +210,8 @@ export class DebugController {
   private forgetSession(sessionId: string): void {
     const didExist = this.sessions.delete(sessionId);
     this.stoppedThreads.delete(sessionId);
+    this.trackedSessionIds.delete(sessionId);
+    this.lastPausedThreads.delete(sessionId);
     this.pageUrls.delete(sessionId);
     if (this.activeSessionId === sessionId) this.activeSessionId = null;
     // Nothing is left that could pause
@@ -223,6 +237,7 @@ export class DebugController {
    * - an `error` that says why there is none
    */
   private async resolveTarget(): Promise<DebugTarget | { error: string }> {
+    await this.refreshUntrackedSessions();
     // A paused session wins whatever its URL is, so save the round trip
     if (this.resolvePausedSessionId() == null) await this.refreshPageUrls();
     return this.pickTarget();
@@ -359,34 +374,55 @@ export class DebugController {
   }
 
   /**
-   * When attaching to an already-running session, detect whether any thread is
-   * currently paused (e.g., stopped at a breakpoint). The DAP `stopped` event
-   * fired before our tracker was registered, so we probe via `stackTrace` —
-   * which only returns frames for paused threads per the DAP spec.
+   * Reads the paused state of every session from before the activation, because
+   * their `stopped` and `continued` events never reach us. Everything that
+   * depends on the state calls it first.
    */
-  private async syncStoppedState(): Promise<void> {
-    for (const session of [...this.sessions.values()]) {
-      try {
-        const threadsResponse = await session.customRequest("threads", {});
-        const threads: Array<{ id: number }> = threadsResponse.threads ?? [];
-        for (const thread of threads) {
-          try {
-            const stackResponse = await session.customRequest("stackTrace", {
-              threadId: thread.id,
-              startFrame: 0,
-              levels: 1,
-            });
-            if (stackResponse.stackFrames && stackResponse.stackFrames.length > 0) {
-              this.markStopped(session.id, thread.id);
-              break;
-            }
-          } catch {
-            // Thread isn't paused — try the next one
-          }
-        }
-      } catch {
-        // Session can't answer 'threads' (a js-debug parent) — try the next one
-      }
+  private async refreshUntrackedSessions(): Promise<void> {
+    await Promise.all(
+      [...this.sessions.values()]
+        .filter((session) => !this.trackedSessionIds.has(session.id))
+        .map((session) => this.refreshPausedThread(session)),
+    );
+  }
+
+  /** Asks one session which of its threads is paused, and records the answer. */
+  private async refreshPausedThread(session: vscode.DebugSession): Promise<void> {
+    let threads: Array<{ id: number }> | undefined;
+    try {
+      const response = await withTimeout(
+        session.customRequest("threads", {}),
+        THREAD_STATE_TIMEOUT_MS,
+      );
+      threads = response?.threads;
+    } catch {
+      // A js-debug parent has no threads
+    }
+    // No answer says nothing about the threads, so keep what we know
+    if (!threads) return;
+
+    const arePaused = await Promise.all(threads.map(({ id }) => isThreadPaused(session, id)));
+    // While we asked, the session ended, or restarted and now sends us its events
+    if (!this.sessions.has(session.id) || this.trackedSessionIds.has(session.id)) return;
+
+    const pausedThreadIds = threads.map(({ id }) => id).filter((_id, index) => arePaused[index]);
+    const lastPausedThread = this.lastPausedThreads.get(session.id);
+    const pausedThread =
+      pausedThreadIds.find((threadId) => threadId === lastPausedThread) ?? pausedThreadIds[0];
+    if (pausedThread === undefined) {
+      this.stoppedThreads.delete(session.id);
+      return;
+    }
+    this.lastPausedThreads.set(session.id, pausedThread);
+    this.markStopped(session.id, pausedThread);
+  }
+
+  /** Keeps reading the state of untracked sessions while {@link waitForStopped} waits for a pause. */
+  private async pollUntrackedSessions(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      await this.refreshUntrackedSessions();
+      // Rejects when the wait is over
+      await sleep(UNTRACKED_SESSION_POLL_MS, undefined, { signal }).catch(() => undefined);
     }
   }
 
@@ -395,7 +431,7 @@ export class DebugController {
    * `GET /state` calls it.
    */
   async getState(): Promise<DebugStateReport> {
-    await this.refreshPageUrls();
+    await Promise.all([this.refreshUntrackedSessions(), this.refreshPageUrls()]);
     const target = this.pickTarget();
     const sessions = [...this.sessions.values()].map((session) => ({
       id: session.id,
@@ -432,13 +468,18 @@ export class DebugController {
    * @returns The state at the first pause, when the last session ends, or at the time limit.
    */
   async waitForStopped(timeoutMs: number): Promise<DebugStateReport> {
+    const waiting = new AbortController();
+    const timer = setTimeout(() => waiting.abort(), timeoutMs);
+    // Listen before the first await, or we miss a session that ends meanwhile.
+    // `once` rejects at the time limit; the caller then gets the state as it is
+    const waitOver = once(this.events, "waitOver", { signal: waiting.signal }).catch(() => undefined);
+    await this.refreshUntrackedSessions();
     if (this.resolvePausedSessionId() == null) {
-      const timeLimit = new AbortController();
-      const timer = setTimeout(() => timeLimit.abort(), timeoutMs);
-      // `once` rejects at the time limit; the caller then gets the state as it is
-      await once(this.events, "waitOver", { signal: timeLimit.signal }).catch(() => undefined);
-      clearTimeout(timer);
+      void this.pollUntrackedSessions(waiting.signal);
+      await waitOver;
     }
+    clearTimeout(timer);
+    waiting.abort();
     return this.getState();
   }
 
@@ -595,6 +636,7 @@ export class DebugController {
     const pendingLaunch = this.resolvePendingLaunch();
     if (pendingLaunch) return this.cancelLaunch(pendingLaunch);
 
+    await this.refreshUntrackedSessions();
     const pausedId = this.resolvePausedSessionId();
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
     // Stopping a js-debug child leaves the parent running, so stop the root.
@@ -886,6 +928,19 @@ function rootOf(session: vscode.DebugSession): vscode.DebugSession {
   let root = session;
   while (root.parentSession) root = root.parentSession;
   return root;
+}
+
+/** Whether the thread is paused. Adapters refuse `stackTrace` for a running thread, or return no frames. */
+async function isThreadPaused(session: vscode.DebugSession, threadId: number): Promise<boolean> {
+  try {
+    const response = await withTimeout(
+      session.customRequest("stackTrace", { threadId, startFrame: 0, levels: 1 }),
+      THREAD_STATE_TIMEOUT_MS,
+    );
+    return (response?.stackFrames?.length ?? 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether js-debug drives a browser through this session. */
