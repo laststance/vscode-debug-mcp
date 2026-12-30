@@ -245,6 +245,8 @@ describe("a launch that never gets a session", () => {
 
     // Assert
     assert.match(launch.error, /a preLaunchTask still runs, or VS Code shows a dialog/);
+    // It would reach another program, if the launch settles before the caller sends it
+    assert.doesNotMatch(launch.error, /POST \/debug\/stop/);
     assert.equal(state.state, "waiting");
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["everything"]);
@@ -951,7 +953,7 @@ describe("a session that ran before the extension activated keeps a correct stat
     const stop = await controller.stopDebugging();
 
     // Assert
-    assert.deepEqual(launch, { success: false, error: "Cannot find app.js", pending: true });
+    assert.deepEqual(launch, { success: false, error: "Cannot find app.js", pending: true, sessionId: "client" });
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["client"]);
   });
@@ -972,6 +974,42 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.deepEqual(fakeVscode.stoppedSessions, ["alone"]);
+  });
+
+  test("the id of one waiting session cancels its whole compound", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = createController();
+    fakeVscode.compounds = [{ name: "Full stack", configurations: ["Server", "Client"] }];
+    holdLaunches();
+    void controller.launchDebug("Full stack");
+    startSession({ id: "server", name: "Server", type: "node", isWaiting: true });
+    startSession({ id: "client", name: "Client", type: "node", isWaiting: true });
+
+    // Act
+    const stop = await controller.stopDebugging("client");
+
+    // Assert
+    assert.deepEqual(stop, { success: true });
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server", "client"]);
+  });
+
+  test("cancelling a compound says so when a session of it can still start", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = createController();
+    fakeVscode.compounds = [{ name: "Full stack", configurations: ["Server", "Client"] }];
+    holdLaunches();
+    void controller.launchDebug("Full stack");
+    startSession({ id: "server", name: "Server", type: "node", isWaiting: true });
+
+    // Act
+    const stop = await controller.stopDebugging();
+
+    // Assert
+    assert.equal(stop.success, false);
+    assert.match(stop.error, /Stopped 1 of the 2 sessions of "Full stack"/);
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server"]);
   });
 
   test("a compound does not take a session of the same name from another folder, or a second one", async (context) => {
@@ -1282,6 +1320,24 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     // Assert
     assert.equal(state.sessionId, "parent-process");
     assert.equal(state.threadId, 1);
+  });
+
+  test("a process that runs again does not hand its frame over to a paused child process", async () => {
+    // Arrange
+    const { controller, server, requests } = startServerAndClient();
+    const worker = startSession({ id: "worker", type: "pwa-node", parentSession: server.session });
+    worker.emit({ type: "event", event: "stopped", body: { threadId: 3 } });
+    server.emit({ type: "event", event: "continued", body: { threadId: 1 } });
+
+    // Act
+    const state = await controller.getState("server");
+    const launchState = await controller.getState("server-root");
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.equal(state.sessionId, "server");
+    assert.equal(launchState.sessionId, "worker");
+    assert.deepEqual(requests, []);
   });
 
   test("children of a variable are read from the session that owns it", async () => {

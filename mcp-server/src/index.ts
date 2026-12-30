@@ -45,7 +45,7 @@ const sessionIdInput = {
     .regex(/^[\w-]+$/, "Use an id from sessions in get_debug_state")
     .optional()
     .describe(
-      "Session to use: an id from sessions in get_debug_state. The id of a parent also covers the sessions below it and stays valid when a page navigates. " +
+      "Session to use: an id from sessions in get_debug_state. The id of a launched session (parentId null) also covers the sessions below it and stays valid when a page navigates. " +
         "Default: the paused session, the focused one if several are paused.",
     ),
 };
@@ -124,7 +124,7 @@ server.tool(
 server.tool(
   "launch_debug",
   "Start a debug session. Provide either a launch.json config name or an inline debug configuration object. " +
-    "Answers within 50 seconds; with pending: true the launch still waits (e.g. for a page that matches urlFilter), so check get_debug_state, or cancel with stop_debugging and the sessionId of the answer. Do not launch again.",
+    "Answers within 50 seconds; with pending: true the launch still waits (e.g. for a page that matches urlFilter), so check get_debug_state, or cancel with stop_debugging and the sessionId of the answer, if it has one. Do not launch again.",
   {
     configName: z.string().optional().describe("Name of a launch configuration from .vscode/launch.json"),
     config: z.object({
