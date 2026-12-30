@@ -7,6 +7,7 @@ import { createRequire, registerHooks } from "node:module";
 export const fakeVscode = {
   startDebugging: async () => true,
   stoppedSessions: [],
+  compounds: [],
 };
 
 const listeners = { start: [], terminate: [], active: [] };
@@ -33,7 +34,9 @@ globalThis.fakeVscodeModule = {
   },
   workspace: {
     workspaceFolders: undefined,
-    getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+    getConfiguration: () => ({
+      get: (key, fallback) => (key === "compounds" ? fakeVscode.compounds : fallback),
+    }),
   },
 };
 
@@ -63,6 +66,7 @@ export function createController({ activeSession } = {}) {
   for (const name of Object.keys(listeners)) listeners[name].length = 0;
   fakeVscode.startDebugging = async () => true;
   fakeVscode.stoppedSessions = [];
+  fakeVscode.compounds = [];
   const controller = new DebugController();
   controller.activate({ subscriptions: [] });
   return controller;
@@ -79,7 +83,8 @@ export function startSession({ id, name = id, type, parentSession, configuration
     name,
     type,
     parentSession,
-    configuration,
+    // VS Code puts the name of the config into the configuration of the session it creates
+    configuration: { name, ...configuration },
     customRequest: async (command, args) => {
       const answer = answers[command];
       if (answer === undefined) throw new Error(`Unknown request: ${command}`);
