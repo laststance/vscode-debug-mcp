@@ -44,7 +44,7 @@ Verify:
 
 ```bash
 curl http://127.0.0.1:7779/health
-# → {"status":"ok","version":"0.2.1"}
+# → {"status":"ok","version":"0.2.2"}
 ```
 
 ### 2. Configure the MCP server (optional)
