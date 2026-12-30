@@ -833,6 +833,19 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.match(state.reason, /debugger of "earlier" does not say whether it is paused/);
   });
 
+  test("a wait that runs out says so too when the program does not tell whether it is paused", { timeout: 5_000 }, async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", answers: { stackTrace: () => new Promise(() => {}) } });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const state = await controller.waitForStopped(1_300);
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.match(state.reason, /debugger of "earlier" does not say whether it is paused/);
+  });
+
   test("stop does not guess when a program recorded as paused does not answer", async (context) => {
     // Arrange
     let isSilent = false;
@@ -991,6 +1004,24 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.deepEqual(fakeVscode.stoppedSessions, ["alone"]);
+  });
+
+  test("a launch can be cancelled again after VS Code failed to stop it", async () => {
+    // Arrange
+    const controller = createController();
+    startSession({ id: "server", type: "node" });
+    holdLaunches(() => startChromeAttach({ isWaiting: true }));
+    void controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "attach", timeout: 1 });
+    fakeVscode.stopError = new Error("terminate failed");
+    await assert.rejects(controller.stopDebugging(), /terminate failed/);
+
+    // Act
+    fakeVscode.stopError = undefined;
+    const stop = await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(stop, { success: true });
+    assert.deepEqual(fakeVscode.stoppedSessions, ["root"]);
   });
 
   test("the id of one waiting session cancels its whole compound", async (context) => {

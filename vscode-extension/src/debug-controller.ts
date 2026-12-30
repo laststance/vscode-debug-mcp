@@ -162,6 +162,9 @@ export class DebugController {
   /** Sessions from before the activation, keyed by session id. */
   private earlierSessions = new Map<string, EarlierSession>();
 
+  /** Earlier sessions that did not answer the last question in time. */
+  private silentSessionIds = new Set<string>();
+
   /** Number of the newest question to an earlier session. */
   private lastRead = 0;
 
@@ -210,6 +213,7 @@ export class DebugController {
           // A restart brings a session back with the same id. What we knew about it is over
           this.endedSessionIds.delete(session.id);
           this.earlierSessions.delete(session.id);
+          this.silentSessionIds.delete(session.id);
           this.stoppedThreads.delete(session.id);
           this.rememberWithParents(session);
           this.trackedSessionIds.add(session.id);
@@ -293,6 +297,7 @@ export class DebugController {
     this.stoppedThreads.delete(sessionId);
     this.trackedSessionIds.delete(sessionId);
     this.earlierSessions.delete(sessionId);
+    this.silentSessionIds.delete(sessionId);
     this.pageUrls.delete(sessionId);
     if (this.activeSessionId === sessionId) this.activeSessionId = null;
     this.endedSessionIds.add(sessionId);
@@ -505,7 +510,12 @@ export class DebugController {
         .filter((session) => this.isChosen(session, withinId))
         .map(async (session) => {
           const hasAnswered = await withTimeout(this.readThreads(session), THREAD_STATE_TIMEOUT_MS);
-          if (!hasAnswered) unanswered.add(session.id);
+          if (hasAnswered) {
+            this.silentSessionIds.delete(session.id);
+          } else if (this.sessions.has(session.id)) {
+            unanswered.add(session.id);
+            this.silentSessionIds.add(session.id);
+          }
         }),
     );
     return unanswered;
@@ -584,11 +594,8 @@ export class DebugController {
    * @param sessionId - Report on this session instead of the one the bridge would follow.
    */
   async getState(sessionId?: string): Promise<DebugStateReport> {
-    const [unanswered] = await Promise.all([this.refreshEarlierSessions(), this.refreshPageUrls()]);
-    const report = this.describeState(sessionId);
-    const isGuess = report.state === "running" && report.sessionId !== null && unanswered.has(report.sessionId);
-    if (isGuess) report.reason = describeSilentSession(this.sessions.get(report.sessionId ?? ""));
-    return report;
+    await Promise.all([this.refreshEarlierSessions(), this.refreshPageUrls()]);
+    return this.describeState(sessionId);
   }
 
   /** Builds the report from what is known right now, without asking the debugger. */
@@ -622,12 +629,14 @@ export class DebugController {
         sessions,
       };
     }
+    const isGuess = target.threadId == null && this.silentSessionIds.has(target.session.id);
     return {
       state: target.threadId != null ? "stopped" : "running",
       threadId: target.threadId,
       sessionId: target.session.id,
       sessionName: target.session.name,
       url: this.pageUrls.get(target.session.id) ?? null,
+      ...(isGuess && { reason: describeSilentSession(target.session) }),
       sessions,
     };
   }
@@ -907,11 +916,21 @@ export class DebugController {
         error: `${NO_SESSION_YET}. Cancel it in VS Code, because other sessions are running`,
       };
     }
-    // VS Code can settle the launch before it reports the end of a session, so give them up now
-    for (const { id } of roots) launch.rootIds.delete(id);
     // VS Code settles the launch, and with it our record. Called without a session, it also cancels a running preLaunchTask
     if (roots.length === 0) await vscode.debug.stopDebugging();
-    else await Promise.all(roots.map((root) => vscode.debug.stopDebugging(root)));
+    await Promise.all(
+      roots.map(async (root) => {
+        // VS Code can settle the launch before it reports the end of the session, so give it up now
+        launch.rootIds.delete(root.id);
+        try {
+          await vscode.debug.stopDebugging(root);
+        } catch (err) {
+          // It still waits, so the caller can try again
+          launch.rootIds.add(root.id);
+          throw err;
+        }
+      }),
+    );
     if (roots.length > 0 && launch.members.some(({ hasSession }) => !hasSession)) {
       return {
         success: false,

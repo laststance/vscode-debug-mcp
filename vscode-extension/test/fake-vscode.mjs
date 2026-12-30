@@ -32,6 +32,7 @@ globalThis.fakeVscodeModule = {
     },
     startDebugging: (...args) => fakeVscode.startDebugging(...args),
     stopDebugging: async (session) => {
+      if (fakeVscode.stopError) throw fakeVscode.stopError;
       fakeVscode.stoppedSessions.push(session?.id ?? "everything");
       for (const launch of heldLaunches) {
         if (!session || launch.root === session) launch.settle(false);
@@ -73,6 +74,7 @@ export function createController({ activeSession } = {}) {
   fakeVscode.startDebugging = async () => true;
   fakeVscode.stoppedSessions = [];
   fakeVscode.compounds = [];
+  fakeVscode.stopError = undefined;
   heldLaunches = [];
   const controller = new DebugController();
   controller.activate({ subscriptions: [] });
