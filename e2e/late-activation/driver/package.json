@@ -1,0 +1,10 @@
+{
+  "name": "late-activation-driver",
+  "publisher": "laststance",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Drives VS Code for late-activation-test.mjs. Never published.",
+  "engines": { "vscode": "^1.85.0" },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js"
+}

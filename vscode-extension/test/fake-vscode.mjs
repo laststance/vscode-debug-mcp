@@ -54,8 +54,12 @@ registerHooks({
 
 const { DebugController } = createRequire(import.meta.url)("../dist/debug-controller.js");
 
-/** Builds a controller that already listens to the fake debugger. */
-export function createController() {
+/**
+ * Builds a controller that already listens to the fake debugger.
+ * `activeSession` is the session VS Code focuses while the extension activates.
+ */
+export function createController({ activeSession } = {}) {
+  globalThis.fakeVscodeModule.debug.activeDebugSession = activeSession;
   for (const name of Object.keys(listeners)) listeners[name].length = 0;
   fakeVscode.startDebugging = async () => true;
   fakeVscode.stoppedSessions = [];
@@ -89,6 +93,32 @@ export function startSession({ id, name = id, type, parentSession, configuration
     emit: (message) => tracker.onDidSendMessage(message),
     receive: (message) => tracker.onWillReceiveMessage(message),
   };
+}
+
+/**
+ * Builds a session that ran before the extension activated, so VS Code never asks for its tracker.
+ * `pausedThreads` holds the ids of the paused threads. The test changes it to pause and resume.
+ */
+export function createEarlierSession({ id, name = id, type = "node", parentSession, threadIds = [1], pausedThreads, answers = {} }) {
+  const earlier = { pausedThreads: new Set(pausedThreads), requests: [] };
+  earlier.session = {
+    id,
+    name,
+    type,
+    parentSession,
+    configuration: {},
+    customRequest: async (command, args) => {
+      earlier.requests.push(command);
+      if (answers[command]) return answers[command](args);
+      if (command === "threads") return { threads: threadIds.map((threadId) => ({ id: threadId })) };
+      if (command === "stackTrace") {
+        if (!earlier.pausedThreads.has(args.threadId)) throw new Error("Thread is not paused");
+        return { stackFrames: [{ id: 1 }] };
+      }
+      return {};
+    },
+  };
+  return earlier;
 }
 
 /** Ends a session the way VS Code reports it. */

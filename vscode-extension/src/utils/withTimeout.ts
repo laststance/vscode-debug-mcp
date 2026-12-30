@@ -1,6 +1,6 @@
 /**
  * Puts a time limit on a debug adapter request, because an adapter may never answer while its page is blocked.
- * {@link DebugController} calls it when it reads page URLs.
+ * {@link DebugController} calls it when it reads page URLs and thread states.
  *
  * @param promise - Work to wait for. It keeps running after the time limit.
  * @param timeoutMs - Time limit in milliseconds.
