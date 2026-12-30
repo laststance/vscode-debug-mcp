@@ -16,7 +16,7 @@ export const MAX_WAIT_MS = 50_000;
 /** How long to wait for a page to report its URL. An open `alert()` blocks the answer. */
 export const PAGE_URL_TIMEOUT_MS = 1_000;
 
-/** How long to wait for a debug adapter to list its threads or one thread's frames. Some never answer. */
+/** How long a request waits for a debug adapter to say which thread is paused. Some never answer. */
 export const THREAD_STATE_TIMEOUT_MS = 1_000;
 
 /** How often `GET /state?wait=stopped` asks sessions that send us no events whether they paused. */

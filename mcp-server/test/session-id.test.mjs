@@ -89,6 +89,30 @@ describe("a bridge that knows sessionId gets it from every tool for one session"
   });
 });
 
+describe("a sessionId that would change the path of the request", () => {
+  let connection;
+  before(async () => {
+    connection = await connect({ port: 17797 });
+  });
+  after(() => connection.close());
+
+  test("is refused, because /sessions/../debug/stop would stop another session", async () => {
+    // Arrange
+    const { client, requests } = connection;
+
+    // Act
+    const results = await Promise.all(
+      ["..", "", "a/../.."].map((sessionId) =>
+        client.callTool({ name: "stop_debugging", arguments: { sessionId } }).catch(() => ({ isError: true })),
+      ),
+    );
+
+    // Assert
+    assert.deepEqual(results.map(({ isError }) => isError), [true, true, true]);
+    assert.deepEqual(requests, []);
+  });
+});
+
 describe("a bridge that is too old for sessionId", () => {
   let connection;
   before(async () => {

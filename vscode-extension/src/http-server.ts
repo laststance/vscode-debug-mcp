@@ -85,6 +85,10 @@ export class BridgeServer {
   ): Promise<unknown> {
     const { pathname, searchParams } = new URL(requestTarget, "http://127.0.0.1");
     const { sessionId, url } = readSessionPath(pathname);
+    // Ignoring it would move another session than the caller meant
+    if ("sessionId" in body || searchParams.has("sessionId")) {
+      throw new RouteError(400, `Put the session into the path: /sessions/<id>${url}`);
+    }
 
     // Breakpoints and launches belong to all of VS Code, so these have no path for one session
     if (sessionId === undefined) {
@@ -221,8 +225,9 @@ class RouteError extends Error {
   }
 }
 
+/** Reads the JSON object of a request. No body counts as an empty one. */
 function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
@@ -231,10 +236,16 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
         resolve({});
         return;
       }
+      let body: unknown;
       try {
-        resolve(JSON.parse(raw));
+        body = JSON.parse(raw);
       } catch {
-        resolve({});
+        body = undefined;
+      }
+      if (typeof body === "object" && body !== null) {
+        resolve(body as Record<string, unknown>);
+      } else {
+        reject(new RouteError(400, "The body must be a JSON object"));
       }
     });
   });
