@@ -52,10 +52,19 @@ interface AdapterMessage {
 /** A launch that VS Code has not finished yet. */
 interface PendingLaunch {
   configName: string;
-  /** Names of the configs it starts: its own, or those a compound lists. */
-  sessionNames: string[];
+  /** Configs it starts: its own, or those a compound lists. */
+  members: LaunchMember[];
   /** Root sessions it has created and that VS Code has not reported as started. */
   rootIds: Set<string>;
+}
+
+/** One config that a launch starts. */
+interface LaunchMember {
+  name: string;
+  /** Name of the workspace folder, when a compound gives one. */
+  folder?: string;
+  /** Whether its session has arrived. Another session with the same name is then not ours. */
+  hasSession: boolean;
 }
 
 /** What we know about a session from before the activation, which sends us no events. */
@@ -68,6 +77,16 @@ interface EarlierSession {
   oldestRead: number;
   /** Thread of the last step. It stays selected when the debugger pauses all threads. */
   steppedThread?: number;
+}
+
+/** What `POST /debug/launch` returns. */
+interface LaunchResult {
+  success: boolean;
+  error?: string;
+  /** The launch still waits, and starts later by itself. */
+  pending?: boolean;
+  /** Session that waits. Stopping it cancels this launch and no other. */
+  sessionId?: string;
 }
 
 /** Session and thread that DAP requests go to. `threadId` is null while the session runs. */
@@ -258,14 +277,14 @@ export class DebugController {
    */
   private assignToLaunch(session: vscode.DebugSession): void {
     if (session.parentSession) return;
-    const { name } = session.configuration;
-    const candidates = [...this.pendingLaunches].filter(({ sessionNames }) => sessionNames.includes(name));
-    // Launches with the same name get their sessions in the order they were started, one of each name
-    const launch =
-      candidates.find(
-        (candidate) => !this.findLaunchedRoots(candidate).some((root) => root.configuration.name === name),
-      ) ?? candidates.at(-1);
-    launch?.rootIds.add(session.id);
+    // Launches with the same name get their sessions in the order they were started
+    for (const launch of this.pendingLaunches) {
+      const member = launch.members.find((candidate) => !candidate.hasSession && isMember(candidate, session));
+      if (!member) continue;
+      member.hasSession = true;
+      launch.rootIds.add(session.id);
+      return;
+    }
   }
 
   /** Drops a session and any paused state recorded for it. */
@@ -302,10 +321,11 @@ export class DebugController {
    */
   private async resolveTarget(sessionId?: string): Promise<DebugTarget | { error: string }> {
     const unanswered = await this.refreshEarlierSessions(sessionId);
-    // It could be paused, and would then be the one the caller means
-    const focusedId = this.activeSessionId;
-    if (focusedId != null && focusedId !== sessionId && unanswered.has(focusedId)) {
-      return { error: describeSilentSession(this.sessions.get(focusedId)) };
+    // One that is silent and not known to be paused could still be, and would then be the one the caller means
+    for (const id of [sessionId, this.activeSessionId]) {
+      if (id && unanswered.has(id) && !this.stoppedThreads.has(id)) {
+        return { error: describeSilentSession(this.sessions.get(id)) };
+      }
     }
     // A paused session wins whatever its URL is, so save the round trip
     if (this.resolvePausedSessionId(sessionId) == null) await this.refreshPageUrls();
@@ -537,9 +557,9 @@ export class DebugController {
   }
 
   /** Keeps asking the earlier sessions until {@link waitForStopped} aborts the signal. */
-  private async pollEarlierSessions(signal: AbortSignal, withinId?: string): Promise<void> {
+  private async pollEarlierSessions(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
-      await this.refreshEarlierSessions(withinId);
+      await this.refreshEarlierSessions();
       // Rejects when the wait is over
       await sleep(EARLIER_SESSION_POLL_MS, undefined, { signal }).catch(() => undefined);
     }
@@ -635,7 +655,7 @@ export class DebugController {
       // An earlier session can still be recorded as paused, although it runs again. Its next answer decides
       const pausedIds = [...this.stoppedThreads.keys()].filter((id) => this.trackedSessionIds.has(id));
       if (isChosenUnknown || pausedIds.some(isInScope)) endWait();
-      else void this.pollEarlierSessions(polling.signal, sessionId);
+      else void this.pollEarlierSessions(polling.signal);
     });
     polling.abort();
     if (isTimeUp) {
@@ -720,29 +740,36 @@ export class DebugController {
    * @returns
    * - `success: true` when the session started
    * - `success: false` with `error` when it did not
-   * - the same plus `pending: true` when it is still waiting; it starts later by itself
+   * - the same plus `pending: true` when it is still waiting; it starts later by itself.
+   *   `sessionId` then names the session to cancel, once VS Code has created one
    */
-  async launchDebug(
-    config: vscode.DebugConfiguration | string,
-  ): Promise<{ success: boolean; error?: string; pending?: boolean }> {
+  async launchDebug(config: vscode.DebugConfiguration | string): Promise<LaunchResult> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     const timeoutMs = readLaunchTimeoutMs(config, folder);
     const launch: PendingLaunch = {
       configName: typeof config === "string" ? config : config.name,
-      sessionNames: typeof config === "string" ? readSessionNames(config, folder) : [config.name],
+      members:
+        typeof config === "string"
+          ? readLaunchMembers(config, folder)
+          : [{ name: config.name, hasSession: false }],
       rootIds: new Set(),
     };
     this.pendingLaunches.add(launch);
 
     let onLaunchFailed: ((session: vscode.DebugSession, error: string) => void) | undefined;
-    const adapterError = new Promise<{ success: boolean; error: string }>((resolve) => {
+    const adapterError = new Promise<LaunchResult>((resolve) => {
       onLaunchFailed = (session, error) => {
         if (!launch.rootIds.has(session.id)) return;
-        // `startDebugging` stays open behind VS Code's error dialog, but this session is over.
-        // Other sessions of a compound can still wait
+        // `startDebugging` stays open behind VS Code's error dialog, but this session is over
         launch.rootIds.delete(session.id);
-        if (launch.sessionNames.length === 1) this.pendingLaunches.delete(launch);
-        resolve({ success: false, error });
+        const isCompound = launch.members.length > 1;
+        // With another launch of this name, it can be that one's session. VS Code settles the right one
+        const hasTwin = [...this.pendingLaunches].some(
+          (other) => other !== launch && other.configName === launch.configName,
+        );
+        if (!isCompound && !hasTwin) this.pendingLaunches.delete(launch);
+        // The other sessions of a compound go on
+        resolve({ success: false, error, ...(isCompound && { pending: true }) });
       };
       this.events.on("launchFailed", onLaunchFailed);
     });
@@ -755,12 +782,15 @@ export class DebugController {
       await this.refreshPageUrls();
       // It can have ended while the pages answered
       if (!this.pendingLaunches.has(launch)) return await Promise.race([adapterError, starting]);
+      const sessionId = this.findLaunchedRoot(launch)?.id;
+      const stopPath = sessionId === undefined ? "/debug/stop" : `/sessions/${sessionId}/debug/stop`;
       return {
         success: false,
         pending: true,
+        ...(sessionId !== undefined && { sessionId }),
         error:
           `Not started after ${timeoutMs} ms. ${this.describeLaunchWait(launch)}. ` +
-          "It keeps waiting: poll GET /state, or cancel with POST /debug/stop. Do not launch again.",
+          `It keeps waiting: poll GET /state, or cancel with POST ${stopPath}. Do not launch again.`,
       };
     } finally {
       if (onLaunchFailed) this.events.off("launchFailed", onLaunchFailed);
@@ -782,8 +812,13 @@ export class DebugController {
       return { success: false, error: String(err) };
     } finally {
       this.pendingLaunches.delete(launch);
-      // With several launches of one name, a session that still waits can belong to another one
-      for (const root of this.findLaunchedRoots(launch)) this.assignToLaunch(root);
+      // With several launches of one name, a session that still waits belongs to another one
+      for (const root of this.findLaunchedRoots(launch)) {
+        const other = [...this.pendingLaunches].find(({ members }) =>
+          members.some((member) => isMember(member, root)),
+        );
+        other?.rootIds.add(root.id);
+      }
     }
   }
 
@@ -1203,13 +1238,22 @@ function readAdapterError(message: AdapterMessage): string {
   );
 }
 
-/** Names of the configs that a launch by name starts: those of a compound, else the name itself. */
-function readSessionNames(name: string, folder: vscode.WorkspaceFolder | undefined): string[] {
+/** Configs that a launch by name starts: those of a compound, else the one with that name. */
+function readLaunchMembers(name: string, folder: vscode.WorkspaceFolder | undefined): LaunchMember[] {
   const compounds = vscode.workspace
     .getConfiguration("launch", folder)
-    .get<Array<{ name: string; configurations?: Array<string | { name: string }> }>>("compounds", []);
-  const members = compounds.find((compound) => compound.name === name)?.configurations;
-  return members?.map((member) => (typeof member === "string" ? member : member.name)) ?? [name];
+    .get<Array<{ name: string; configurations?: Array<string | { name: string; folder?: string }> }>>("compounds", []);
+  const listed = compounds.find((compound) => compound.name === name)?.configurations ?? [name];
+  return listed.map((member) => ({
+    ...(typeof member === "string" ? { name: member } : member),
+    hasSession: false,
+  }));
+}
+
+/** Whether VS Code created the session for this config. */
+function isMember({ name, folder }: LaunchMember, session: vscode.DebugSession): boolean {
+  const isInFolder = folder === undefined || session.workspaceFolder?.name === folder;
+  return session.configuration.name === name && isInFolder;
 }
 
 /** Launch time limit: js-debug's own `timeout`, else our default. Never longer than MCP clients wait. */
