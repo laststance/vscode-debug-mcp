@@ -241,10 +241,36 @@ describe("sessionId reaches every operation that talks to one session", () => {
     // Act
     const broken = await stop('{"sessionId":"server"');
     const notAnObject = await stop("null");
+    const list = await stop('[{"sessionId":"server"}]');
 
     // Assert
-    assert.deepEqual([broken.status, notAnObject.status], [400, 400]);
+    assert.deepEqual([broken.status, notAnObject.status, list.status], [400, 400, 400]);
     assert.deepEqual(calls, []);
+  });
+
+  test("a path with dots never turns into a path for the default session", async () => {
+    // Arrange
+    calls.length = 0;
+    // fetch would resolve the dots itself
+    const sendRaw = (path) =>
+      new Promise((resolve, reject) => {
+        http
+          .request({ host: "127.0.0.1", port: PORT_FOR_SESSIONS, method: "POST", path, agent: false }, (response) => {
+            response.resume();
+            response.on("end", () => resolve(response.statusCode));
+          })
+          .on("error", reject)
+          .end();
+      });
+
+    // Act
+    const dots = await sendRaw("/sessions/../debug/stop");
+    const encodedDots = await sendRaw("/sessions/%2e%2e/debug/stop");
+    const brokenEncoding = await sendRaw("/sessions/%/debug/stop");
+
+    // Assert
+    assert.deepEqual([dots, encodedDots, brokenEncoding], [200, 200, 400]);
+    assert.deepEqual(calls, ["stopDebugging: ..", "stopDebugging: .."]);
   });
 
   test("a request without a body works", async () => {

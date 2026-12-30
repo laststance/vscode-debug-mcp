@@ -83,7 +83,9 @@ export class BridgeServer {
     requestTarget: string,
     body: Record<string, unknown>,
   ): Promise<unknown> {
-    const { pathname, searchParams } = new URL(requestTarget, "http://127.0.0.1");
+    // Not through URL, which would turn "/sessions/../debug/stop" into "/debug/stop"
+    const [pathname, query] = requestTarget.split("?", 2);
+    const searchParams = new URLSearchParams(query);
     const { sessionId, url } = readSessionPath(pathname);
     // Ignoring it would move another session than the caller meant
     if ("sessionId" in body || searchParams.has("sessionId")) {
@@ -242,7 +244,7 @@ function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
       } catch {
         body = undefined;
       }
-      if (typeof body === "object" && body !== null) {
+      if (typeof body === "object" && body !== null && !Array.isArray(body)) {
         resolve(body as Record<string, unknown>);
       } else {
         reject(new RouteError(400, "The body must be a JSON object"));
@@ -271,7 +273,11 @@ function readWaitTimeoutMs(searchParams: URLSearchParams): number {
 function readSessionPath(pathname: string): { sessionId?: string; url: string } {
   const match = /^\/sessions\/([^/]+)(\/.+)$/.exec(pathname);
   if (!match) return { url: pathname };
-  return { sessionId: decodeURIComponent(match[1]), url: match[2] };
+  try {
+    return { sessionId: decodeURIComponent(match[1]), url: match[2] };
+  } catch {
+    throw new RouteError(400, "The session id is not a valid part of a URL");
+  }
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {
