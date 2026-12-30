@@ -128,6 +128,8 @@ Everything the MCP server does is also reachable directly — useful for agents 
 
 Put `/sessions/<id>` in front of the path to choose the session, for example `POST /sessions/<id>/debug/stepOver`. This works for everything except the health check, the breakpoints and the launch. See [Several sessions](#several-sessions).
 
+A body that is not a JSON object gets `400`, and so does a `sessionId` in the body or the query.
+
 Example — attach to a running Chrome and break on a click handler:
 
 ```bash
@@ -148,10 +150,10 @@ curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in 
 |---|---|
 | `inactive` | No debug session |
 | `waiting` | A launch is not finished, or no attached Chrome / Edge page matches `urlFilter`. `reason` says what it waits for |
-| `running` | The followed session runs |
+| `running` | The followed session runs. With a `reason`: its debugger did not say whether it is paused |
 | `stopped` | Paused at a breakpoint |
 
-`url` is the address the followed page shows now. `sessions` lists every session with `id`, `name`, `parentId`, `state`, `threadId` and `url`. `sessionName` is js-debug's label and can keep the old page title after a client-side transition, so rely on `url`.
+`sessionId` is the session the answer is about, and `url` is the address its page shows now. `sessions` lists every session with `id`, `name`, `parentId`, `state`, `threadId` and `url`. `sessionName` is js-debug's label and can keep the old page title after a client-side transition, so rely on `url`.
 
 ### Several sessions
 
@@ -164,7 +166,7 @@ curl -s -X POST http://127.0.0.1:7779/sessions/<server id>/debug/stepOver   # th
 
 - Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. With js-debug (Node.js, Chrome, Edge) it also covers the sessions below it, where the program runs. A page that navigates gets a new session there, but the launched one keeps its `id`. Any other `id` means that session alone, also with debuggers such as debugpy, where the launched session is a process itself.
 - `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, use its own id with them: the `sessionId` in the answer of `GET /state`.
-- `POST /sessions/<id>/debug/stop` stops the whole launch that session belongs to.
+- `POST /sessions/<id>/debug/stop` stops the launched session that one belongs to, with everything below it. While a compound still waits, it cancels all of its sessions.
 - When the session is gone, operations return an `error`, and its state is `inactive` with a `reason`.
 
 ### Launch time limit
@@ -178,7 +180,7 @@ Function bodies and long values are cut and marked `"truncated": true`; send `"f
 ## Operational notes
 
 - **One window owns the port.** The bridge binds `7779` per VS Code window; with multiple windows open, the first to activate wins. Paused files open in the owning window. Find the owner with `ps -p $(lsof -t -iTCP:7779 -sTCP:LISTEN) -o command=` (the workspace name appears in the process title), then stop/start the bridge via the Command Palette in the window you want.
-- **The bridge can start during a debug session**, for example when you install the extension while a program is paused. VS Code sends it no events for that session, so it asks the debugger for the state on every request. VS Code also names only the focused session, so any other earlier session appears in `sessions` once you select it in the CALL STACK view.
+- **The bridge can start during a debug session**, for example when you install the extension while a program is paused. VS Code sends it no events for that session, so it asks the debugger for the state on every request. If the debugger does not answer within a second, `POST /debug/stop` without a session refuses, because it could stop the wrong program. VS Code also names only the focused session, so any other earlier session appears in `sessions` once you select it in the CALL STACK view.
 - **Chrome / Edge: the bridge follows the newest page that matches `urlFilter`.** When the page leaves for a login host, the state turns to `waiting`, and back to `running` when it returns. No new launch needed.
 - **webpack dev server: breakpoints in the first render of a lazily loaded page hit from 0.2.1 on.** js-debug alone misses them ([microsoft/vscode-js-debug#2564](https://github.com/microsoft/vscode-js-debug/issues/2564)), so the bridge tells it to pause at the start of the module and bind them. Set `webRoot` to the app's folder or a folder above it. No other option or helper breakpoint is needed.
 - The bridge listens on `127.0.0.1` only and is never exposed externally. A request with an `Origin` header (every cross-origin POST from a web page), or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.

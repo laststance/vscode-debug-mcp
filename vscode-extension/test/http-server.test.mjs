@@ -237,6 +237,20 @@ describe("sessionId reaches every operation that talks to one session", () => {
     assert.deepEqual(calls, []);
   });
 
+  test("a sessionId for an operation of all of VS Code is refused without naming a path that does not exist", async () => {
+    // Act
+    const breakpoint = await post("/breakpoint", { file: "/app.js", line: 1, sessionId: "server" });
+    const launch = await post("/debug/launch", { configName: "app", sessionId: "server" });
+
+    // Assert
+    assert.deepEqual([breakpoint.status, launch.status], [400, 400]);
+    for (const response of [breakpoint, launch]) {
+      const { error } = await response.json();
+      assert.match(error, /belongs to all of VS Code and takes no sessionId/);
+      assert.doesNotMatch(error, /\/sessions\//);
+    }
+  });
+
   test("a broken body is refused, so a mistyped stop does not end a session", async () => {
     // Arrange
     calls.length = 0;

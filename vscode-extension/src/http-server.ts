@@ -7,6 +7,9 @@ import { isLocalClientRequest } from "./utils/isLocalClientRequest";
 // after reinstalling the extension.
 const { version: EXTENSION_VERSION } = require("../package.json") as { version: string };
 
+/** Paths of operations that are not about one session, so they take no session id. */
+const VS_CODE_PATHS = new Set(["/health", "/breakpoint", "/breakpoints", "/debug/launch"]);
+
 /**
  * HTTP bridge server that exposes DebugController methods as REST endpoints.
  * Runs on localhost only — never exposed externally — and checks `Host` and
@@ -89,7 +92,12 @@ export class BridgeServer {
     const { sessionId, url } = readSessionPath(pathname);
     // Ignoring it would move another session than the caller meant
     if ("sessionId" in body || searchParams.has("sessionId")) {
-      throw new RouteError(400, `Put the session into the path: /sessions/<id>${url}`);
+      throw new RouteError(
+        400,
+        VS_CODE_PATHS.has(url)
+          ? `${url} belongs to all of VS Code and takes no sessionId`
+          : `Put the session into the path: /sessions/<id>${url}`,
+      );
     }
 
     // Breakpoints and launches belong to all of VS Code, so these have no path for one session
