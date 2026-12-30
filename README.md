@@ -2,6 +2,8 @@
 
 Let AI agents drive the VS Code debugger.
 
+<img src="docs/images/debug-mcp-demo.gif" width="100%" alt="Three steps in VS Code: add the MCP server to your agent, ask why cart.js prints the wrong total, then watch the agent set a breakpoint, read the variables and find the price that is a string.">
+
 A two-part toolkit that gives coding agents (Claude Code, Cursor, Codex, or plain `curl`) full control of VS Code's debugging engine: set breakpoints, launch/attach sessions, step through code, inspect call stacks and variables, and evaluate expressions in the paused frame — all inside the editor the human is already looking at.
 
 ```
@@ -51,7 +53,13 @@ curl http://127.0.0.1:7779/health
 
 Skip this if you prefer driving the bridge with plain HTTP — see [Zero-config HTTP mode](#zero-config-http-mode).
 
-Claude Code (`~/.claude.json` or project `.mcp.json`):
+Claude Code:
+
+```bash
+claude mcp add vscode-debugger -- npx -y vscode-debug-mcp
+```
+
+Or write it into `~/.claude.json` or the project's `.mcp.json`:
 
 ```json
 {

@@ -1,5 +1,7 @@
 # Debug MCP Bridge
 
+<img src="https://raw.githubusercontent.com/laststance/vscode-debug-mcp/main/docs/images/debug-mcp-demo.gif" width="100%" alt="Three steps in VS Code: add the MCP server to your agent, ask why cart.js prints the wrong total, then watch the agent set a breakpoint, read the variables and find the price that is a string.">
+
 Let AI agents drive the VS Code debugger. This extension exposes VS Code's debug engine (`vscode.debug`) over a local HTTP bridge on `127.0.0.1:7779`, so coding agents — Claude Code, Cursor, Codex, or anything that can run `curl` — can set breakpoints, launch/attach sessions, step, and inspect runtime state inside the editor you're already looking at.
 
 Breakpoints appear in your editor, paused files open at the exact line, and you can take over the Run and Debug UI at any moment: agent and human share one debugging surface.
@@ -17,7 +19,7 @@ Pair it with the [`vscode-debug-mcp`](https://www.npmjs.com/package/vscode-debug
 
 1. Install this extension — the bridge auto-starts when a window opens.
 2. Verify: `curl http://127.0.0.1:7779/health` → `{"status":"ok","version":"..."}`
-3. Point your agent at it:
+3. Point your agent at it. In Claude Code, run `claude mcp add vscode-debugger -- npx -y vscode-debug-mcp`. Other agents take this config:
 
 ```json
 {
