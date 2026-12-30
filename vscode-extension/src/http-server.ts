@@ -84,8 +84,8 @@ export class BridgeServer {
     body: Record<string, unknown>,
   ): Promise<unknown> {
     // Not through URL, which would turn "/sessions/../debug/stop" into "/debug/stop"
-    const [pathname, query] = requestTarget.split("?", 2);
-    const searchParams = new URLSearchParams(query);
+    const [pathname] = requestTarget.split("?", 1);
+    const searchParams = new URLSearchParams(requestTarget.slice(pathname.length));
     const { sessionId, url } = readSessionPath(pathname);
     // Ignoring it would move another session than the caller meant
     if ("sessionId" in body || searchParams.has("sessionId")) {

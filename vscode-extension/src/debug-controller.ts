@@ -52,14 +52,16 @@ interface AdapterMessage {
 /** A launch that VS Code has not finished yet. */
 interface PendingLaunch {
   configName: string;
-  /** A compound starts several sessions, each with a name of its own. */
-  isCompound: boolean;
-  /** Root sessions it has created. A compound creates several. */
+  /** Names of the configs it starts: its own, or those a compound lists. */
+  sessionNames: string[];
+  /** Root sessions it has created and that VS Code has not reported as started. */
   rootIds: Set<string>;
 }
 
 /** What we know about a session from before the activation, which sends us no events. */
 interface EarlierSession {
+  /** Newest list of its threads. Answers of any other thread come too late: that thread is gone. */
+  threads: { read: number; ids: number[] };
   /** Newest answer of each thread. `read` numbers the question, because slow answers overtake each other. */
   answers: Map<number, { read: number; isPaused: boolean }>;
   /** Questions from before the last step describe the old pause, so their answers do not count. */
@@ -166,6 +168,8 @@ export class DebugController {
     this.disposables.push(
       vscode.debug.onDidStartDebugSession((s) => {
         this.rememberWithParents(s);
+        // It has started, so cancelling a launch that still waits must not stop it
+        for (const { rootIds } of this.pendingLaunches) rootIds.delete(s.id);
       }),
       vscode.debug.onDidTerminateDebugSession((s) => {
         // Only forget the session that actually ended. Dropping every session
@@ -184,8 +188,10 @@ export class DebugController {
     this.disposables.push(
       vscode.debug.registerDebugAdapterTrackerFactory("*", {
         createDebugAdapterTracker: (session: vscode.DebugSession) => {
-          // A restart brings an ended session back with the same id
+          // A restart brings a session back with the same id. What we knew about it is over
           this.endedSessionIds.delete(session.id);
+          this.earlierSessions.delete(session.id);
+          this.stoppedThreads.delete(session.id);
           this.rememberWithParents(session);
           this.trackedSessionIds.add(session.id);
           this.assignToLaunch(session);
@@ -252,11 +258,13 @@ export class DebugController {
    */
   private assignToLaunch(session: vscode.DebugSession): void {
     if (session.parentSession) return;
-    const launches = [...this.pendingLaunches];
-    const named = launches.filter(({ configName }) => configName === session.configuration.name);
-    const candidates = named.length > 0 ? named : launches.filter(({ isCompound }) => isCompound);
+    const candidates = [...this.pendingLaunches].filter(({ sessionNames }) =>
+      sessionNames.includes(session.configuration.name),
+    );
     // Launches with the same name get their sessions in the order they were started
-    const launch = candidates.find(({ rootIds }) => rootIds.size === 0) ?? candidates.at(-1);
+    const launch =
+      candidates.find(({ rootIds, sessionNames }) => rootIds.size < sessionNames.length) ??
+      candidates.at(-1);
     launch?.rootIds.add(session.id);
   }
 
@@ -293,7 +301,10 @@ export class DebugController {
    * - an `error` that says why there is none
    */
   private async resolveTarget(sessionId?: string): Promise<DebugTarget | { error: string }> {
-    await this.refreshEarlierSessions(sessionId);
+    const unanswered = await this.refreshEarlierSessions(sessionId);
+    if (sessionId === undefined && this.activeSessionId != null && unanswered.has(this.activeSessionId)) {
+      return { error: describeSilentSession(this.sessions.get(this.activeSessionId)) };
+    }
     // A paused session wins whatever its URL is, so save the round trip
     if (this.resolvePausedSessionId(sessionId) == null) await this.refreshPageUrls();
     return this.pickTarget(sessionId);
@@ -356,9 +367,14 @@ export class DebugController {
     return [...this.pendingLaunches].at(-1);
   }
 
-  /** Root session a launch created, or undefined while VS Code has not created it. */
+  /** Root session a launch waits for, or undefined while VS Code has not created it. */
   private findLaunchedRoot(launch: PendingLaunch): vscode.DebugSession | undefined {
-    return [...this.sessions.values()].find(({ id }) => launch.rootIds.has(id));
+    return this.findLaunchedRoots(launch)[0];
+  }
+
+  /** Every root session a launch waits for. A compound can have several. */
+  private findLaunchedRoots(launch: PendingLaunch): vscode.DebugSession[] {
+    return [...this.sessions.values()].filter(({ id }) => launch.rootIds.has(id));
   }
 
   /** Session tree to follow: the focused one, else the one that started last. */
@@ -445,43 +461,57 @@ export class DebugController {
    * depends on the state calls it first.
    *
    * @param withinId - Read only this session and the ones below it.
-   * @returns Whether every session has answered. A slow answer still counts when it arrives.
+   * @returns Ids of the sessions that have not answered yet. A slow answer still counts when it arrives.
    */
-  private async refreshEarlierSessions(withinId?: string): Promise<boolean> {
-    const answers = await Promise.all(
+  private async refreshEarlierSessions(withinId?: string): Promise<Set<string>> {
+    const unanswered = new Set<string>();
+    await Promise.all(
       [...this.sessions.values()]
         .filter(({ id }) => !this.trackedSessionIds.has(id))
         .filter((session) => withinId === undefined || isWithin(session, withinId))
-        .map((session) => withTimeout(this.readThreads(session), THREAD_STATE_TIMEOUT_MS)),
+        .map(async (session) => {
+          const hasAnswered = await withTimeout(this.readThreads(session), THREAD_STATE_TIMEOUT_MS);
+          if (!hasAnswered) unanswered.add(session.id);
+        }),
     );
-    return !answers.includes(undefined);
+    return unanswered;
   }
 
-  /** Asks an earlier session which of its threads are paused, and records every answer as it arrives. */
-  private async readThreads(session: vscode.DebugSession): Promise<true> {
+  /**
+   * Asks an earlier session which of its threads are paused, and records every answer as it arrives.
+   *
+   * @returns Whether the session has told us its state.
+   */
+  private async readThreads(session: vscode.DebugSession): Promise<boolean> {
     const read = ++this.lastRead;
-    const earlier = this.earlierSessions.get(session.id) ?? { answers: new Map(), oldestRead: 0 };
+    const earlier: EarlierSession = this.earlierSessions.get(session.id) ?? {
+      threads: { read: 0, ids: [] },
+      answers: new Map(),
+      oldestRead: 0,
+    };
     this.earlierSessions.set(session.id, earlier);
-    let threadIds: number[];
+    let ids: number[];
     try {
       const response = await session.customRequest("threads", {});
-      threadIds = (response?.threads ?? []).map(({ id }: { id: number }) => id);
+      ids = (response?.threads ?? []).map(({ id }: { id: number }) => id);
     } catch {
-      // A js-debug parent has no threads
-      return true;
+      // A js-debug parent has no threads. One that was paused before has some, and only failed to answer
+      return !this.stoppedThreads.has(session.id);
     }
     if (read < earlier.oldestRead) return true;
-    // Threads that are gone cannot be paused
-    for (const [threadId, answer] of earlier.answers) {
-      if (answer.read < read && !threadIds.includes(threadId)) earlier.answers.delete(threadId);
+    if (read > earlier.threads.read) earlier.threads = { read, ids };
+    for (const threadId of earlier.answers.keys()) {
+      if (!earlier.threads.ids.includes(threadId)) earlier.answers.delete(threadId);
     }
     this.recordEarlierPause(session.id, earlier);
 
     await Promise.all(
-      threadIds.map(async (threadId) => {
+      ids.map(async (threadId) => {
         const isPaused = await isThreadPaused(session, threadId);
         const newestRead = earlier.answers.get(threadId)?.read ?? earlier.oldestRead;
-        if (read < newestRead) return;
+        if (read < newestRead || !earlier.threads.ids.includes(threadId)) return;
+        // The session can have restarted meanwhile, and then sends us its events
+        if (this.earlierSessions.get(session.id) !== earlier) return;
         earlier.answers.set(threadId, { read, isPaused });
         this.recordEarlierPause(session.id, earlier);
         if (isPaused) this.events.emit("paused", session.id);
@@ -521,6 +551,11 @@ export class DebugController {
    */
   async getState(sessionId?: string): Promise<DebugStateReport> {
     await Promise.all([this.refreshEarlierSessions(), this.refreshPageUrls()]);
+    return this.describeState(sessionId);
+  }
+
+  /** Builds the report from what is known right now, without asking the debugger. */
+  private describeState(sessionId?: string): DebugStateReport {
     const target = this.pickTarget(sessionId);
     const sessions = [...this.sessions.values()].map((session): SessionReport => {
       const threadId = this.stoppedThreads.get(session.id) ?? null;
@@ -574,8 +609,12 @@ export class DebugController {
       return session !== undefined && (sessionId === undefined || isWithin(session, sessionId));
     };
     const polling = new AbortController();
+    let isTimeUp = false;
     await new Promise<void>((endWait) => {
-      const timer = setTimeout(endWait, timeoutMs);
+      const timer = setTimeout(() => {
+        isTimeUp = true;
+        endWait();
+      }, timeoutMs);
       const onPaused = (id: string) => {
         if (isInScope(id)) endWait();
       };
@@ -597,6 +636,11 @@ export class DebugController {
       void this.pollEarlierSessions(polling.signal, sessionId);
     });
     polling.abort();
+    if (isTimeUp) {
+      // The polling has kept the pauses fresh. Only the pages have to say where they are
+      await this.refreshPageUrls();
+      return this.describeState(sessionId);
+    }
     return this.getState(sessionId);
   }
 
@@ -683,7 +727,7 @@ export class DebugController {
     const timeoutMs = readLaunchTimeoutMs(config, folder);
     const launch: PendingLaunch = {
       configName: typeof config === "string" ? config : config.name,
-      isCompound: typeof config === "string" && isCompound(config, folder),
+      sessionNames: typeof config === "string" ? readSessionNames(config, folder) : [config.name],
       rootIds: new Set(),
     };
     this.pendingLaunches.add(launch);
@@ -734,6 +778,8 @@ export class DebugController {
       return { success: false, error: String(err) };
     } finally {
       this.pendingLaunches.delete(launch);
+      // With several launches of one name, a session that still waits can belong to another one
+      for (const root of this.findLaunchedRoots(launch)) this.assignToLaunch(root);
     }
   }
 
@@ -764,19 +810,11 @@ export class DebugController {
     const pendingLaunch = this.resolvePendingLaunch();
     if (pendingLaunch) return this.cancelLaunch(pendingLaunch);
 
-    const hasAnswered = await this.refreshEarlierSessions();
+    const unanswered = await this.refreshEarlierSessions();
+    // It could be the paused one, which this stop would mean
+    for (const id of unanswered) return { success: false, error: describeSilentSession(this.sessions.get(id)) };
     const pausedId = this.resolvePausedSessionId();
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
-    // It can run again without our knowledge, and then the caller means another session
-    if (pausedSession && !hasAnswered && !this.trackedSessionIds.has(pausedSession.id)) {
-      return {
-        success: false,
-        error:
-          `The debugger does not say whether "${pausedSession.name}" is still paused. ` +
-          "Choose the session: POST /sessions/<id>/debug/stop",
-      };
-    }
-    // Stopping a js-debug child leaves the parent running, so stop the root.
     const root = pausedSession ? this.liveRootOf(pausedSession) : this.resolveFollowedRoot();
     if (!root) {
       return { success: false, error: "No active debug session" };
@@ -794,17 +832,17 @@ export class DebugController {
 
   /** Cancels a launch VS Code has not finished, without touching other sessions. */
   private async cancelLaunch(launch: PendingLaunch): Promise<{ success: boolean; error?: string }> {
-    const root = this.findLaunchedRoot(launch);
+    const roots = this.findLaunchedRoots(launch);
     // Without a session, VS Code can only stop everything at once
-    if (!root && this.sessions.size > 0) {
+    if (roots.length === 0 && this.sessions.size > 0) {
       return {
         success: false,
         error: `${NO_SESSION_YET}. Cancel it in VS Code, because other sessions are running`,
       };
     }
-    // Called without a session, VS Code also cancels a running preLaunchTask
-    await vscode.debug.stopDebugging(root);
-    this.pendingLaunches.delete(launch);
+    // VS Code settles the launch, and with it our record. Called without a session, it also cancels a running preLaunchTask
+    if (roots.length === 0) await vscode.debug.stopDebugging();
+    else await Promise.all(roots.map((root) => vscode.debug.stopDebugging(root)));
     return { success: true };
   }
 
@@ -1102,6 +1140,14 @@ function describeUnknownSession(sessionId: string): string {
   );
 }
 
+/** Says that a session from before the activation keeps its state to itself, and what the caller can do. */
+function describeSilentSession(session: vscode.DebugSession | undefined): string {
+  return (
+    `The debugger of "${session?.name}" does not say whether it is paused. ` +
+    "Choose a session: GET /state lists them, and /sessions/<id> goes in front of the path"
+  );
+}
+
 /** Whether the thread is paused. Adapters refuse `stackTrace` for a running thread, or return no frames. */
 async function isThreadPaused(session: vscode.DebugSession, threadId: number): Promise<boolean> {
   try {
@@ -1153,12 +1199,13 @@ function readAdapterError(message: AdapterMessage): string {
   );
 }
 
-/** Whether launch.json has a compound with this name. */
-function isCompound(name: string, folder: vscode.WorkspaceFolder | undefined): boolean {
-  return vscode.workspace
+/** Names of the configs that a launch by name starts: those of a compound, else the name itself. */
+function readSessionNames(name: string, folder: vscode.WorkspaceFolder | undefined): string[] {
+  const compounds = vscode.workspace
     .getConfiguration("launch", folder)
-    .get<Array<{ name: string }>>("compounds", [])
-    .some((compound) => compound.name === name);
+    .get<Array<{ name: string; configurations?: Array<string | { name: string }> }>>("compounds", []);
+  const members = compounds.find((compound) => compound.name === name)?.configurations;
+  return members?.map((member) => (typeof member === "string" ? member : member.name)) ?? [name];
 }
 
 /** Launch time limit: js-debug's own `timeout`, else our default. Never longer than MCP clients wait. */

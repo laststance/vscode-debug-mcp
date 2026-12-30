@@ -117,7 +117,7 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | List breakpoints | `GET /breakpoints` |
 | Launch/attach | `POST /debug/launch {"config":{...}}` or `{"configName":"<launch.json name>"}` |
 | Get state | `GET /state` → `{"state":"stopped","threadId":1,"sessionId":"...","url":"http://localhost:3000/list",...}` |
-| Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`) |
+| Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`; up to a second more if a page does not answer, for example behind an `alert()`) |
 | Call stack | `GET /debug/callstack` |
 | Variables | `POST /debug/variables {}` (opt: `frameId`, `scope`, `full`) |
 | Evaluate | `POST /debug/evaluate {"expression":"..."}` (opt: `frameId`, `context`) |
