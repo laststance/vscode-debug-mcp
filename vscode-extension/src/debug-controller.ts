@@ -402,8 +402,8 @@ export class DebugController {
     if (!threads) return;
 
     const arePaused = await Promise.all(threads.map(({ id }) => isThreadPaused(session, id)));
-    // The session ended while we asked
-    if (!this.sessions.has(session.id)) return;
+    // While we asked, the session ended, or restarted and now sends us its events
+    if (!this.sessions.has(session.id) || this.trackedSessionIds.has(session.id)) return;
 
     const pausedThreadIds = threads.map(({ id }) => id).filter((_id, index) => arePaused[index]);
     const lastPausedThread = this.lastPausedThreads.get(session.id);
