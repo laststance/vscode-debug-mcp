@@ -431,6 +431,21 @@ describe("waiting for a breakpoint without polling", () => {
     assert.equal(state.state, "inactive");
   });
 
+  test("a wait that began before the first session ends with that session", { timeout: 5_000 }, async () => {
+    // Arrange
+    const controller = createController();
+
+    // Act
+    const waiting = controller.waitForStopped(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    const { session } = startSession({ id: "root", type: "pwa-node" });
+    endSession(session);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "inactive");
+  });
+
   test("the wait returns the running state when the time limit passes", async () => {
     // Arrange
     const controller = createController();
@@ -525,6 +540,147 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.equal(state.state, "stopped");
+  });
+
+  test("a pause is seen although the debug adapter needs longer than the time limit", { timeout: 5_000 }, async () => {
+    // Arrange
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        stackTrace: () => new Promise((resolve) => setTimeout(resolve, 1_300, { stackFrames: [{ id: 1 }] })),
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const state = await controller.waitForStopped(4_000);
+
+    // Assert
+    assert.equal(state.state, "stopped");
+  });
+
+  test("a thread that never answers does not hide that the paused one runs again", async (context) => {
+    // Arrange
+    const running = new Set();
+    const earlier = createEarlierSession({
+      id: "earlier",
+      threadIds: [1, 2],
+      answers: {
+        stackTrace: ({ threadId }) => {
+          if (threadId === 2) return new Promise(() => {});
+          if (running.has(1)) throw new Error("Thread is not paused");
+          return { stackFrames: [{ id: 1 }] };
+        },
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const readState = async () => {
+      const answer = controller.getState();
+      await new Promise((resolve) => setImmediate(resolve));
+      context.mock.timers.tick(1_000);
+      return (await answer).state;
+    };
+    const before = await readState();
+
+    // Act
+    running.add(1);
+    const after = await readState();
+
+    // Assert
+    assert.equal(before, "stopped");
+    assert.equal(after, "running");
+  });
+
+  test("a late answer about an old pause does not replace a newer one", async () => {
+    // Arrange
+    let answerFirst;
+    const answers = [
+      new Promise((resolve) => {
+        answerFirst = () => resolve({ stackFrames: [{ id: 1 }] });
+      }),
+      Promise.reject(new Error("Thread is not paused")),
+    ];
+    answers[1].catch(() => {});
+    const earlier = createEarlierSession({ id: "earlier", answers: { stackTrace: () => answers.shift() ?? {} } });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const first = controller.getState();
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = await controller.getState();
+    answerFirst();
+
+    // Assert
+    assert.equal(second.state, "running");
+    assert.equal((await first).state, "running");
+  });
+
+  test("an answer from before a step does not bring the old pause back", async () => {
+    // Arrange
+    let answerSlowly;
+    let isSlow = false;
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        stackTrace: () => {
+          if (!isSlow) return { stackFrames: [{ id: 1 }] };
+          isSlow = false;
+          return new Promise((resolve) => {
+            answerSlowly = () => resolve({ stackFrames: [{ id: 1 }] });
+          });
+        },
+        continue: () => ({}),
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    await controller.getState();
+
+    // Act
+    isSlow = true;
+    const pending = controller.getState();
+    await new Promise((resolve) => setImmediate(resolve));
+    earlier.session.customRequest = async (command) => {
+      if (command === "threads") return { threads: [{ id: 1 }] };
+      if (command === "stackTrace") throw new Error("Thread is not paused");
+      return {};
+    };
+    await controller.continue_("earlier");
+    answerSlowly();
+
+    // Assert
+    assert.equal((await pending).state, "running");
+  });
+
+  test("a new child makes its earlier parent known", async () => {
+    // Arrange
+    const controller = createController();
+    const parent = createEarlierSession({ id: "parent", threadIds: [] });
+    startSession({ id: "child", type: "node", parentSession: parent.session });
+
+    // Act
+    const state = await controller.getState("parent");
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.equal(state.sessionId, "child");
+  });
+
+  test("cancelling a launch leaves an earlier program that the user focused meanwhile", async () => {
+    // Arrange
+    const controller = createController();
+    const parent = createEarlierSession({ id: "parent", threadIds: [] });
+    const child = createEarlierSession({ id: "child", parentSession: parent.session });
+    fakeVscode.startDebugging = () => new Promise(() => {});
+    void controller.launchDebug({ type: "node", request: "launch", name: "app", timeout: 1 });
+
+    // Act
+    focusSession(child.session);
+    const stop = await controller.stopDebugging();
+
+    // Assert
+    assert.equal(stop.success, false);
+    assert.deepEqual(fakeVscode.stoppedSessions, []);
   });
 
   test("a wait does not end with the old pause of a program that runs again", { timeout: 5_000 }, async () => {
@@ -891,6 +1047,48 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     // Assert
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["server-root"]);
+  });
+
+  test("the id of an ended session does not reach a child that lives on", async () => {
+    // Arrange
+    const { controller, requests } = startServerAndClient();
+    const serverRoot = { id: "server-root" };
+    endSession(serverRoot);
+
+    // Act
+    const step = await controller.stepOver("server-root");
+
+    // Assert
+    assert.equal(step.success, false);
+    assert.match(step.error, /No debug session with id "server-root"/);
+    assert.deepEqual(requests, []);
+  });
+
+  test("stopping one of two launches with the same name keeps the other one cancellable", async () => {
+    // Arrange
+    const controller = createController();
+    const finishLaunch = [];
+    fakeVscode.startDebugging = () => new Promise((resolve) => finishLaunch.push(resolve));
+    const launchApp = () =>
+      controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
+    void launchApp();
+    void launchApp();
+    const startRoot = (id) =>
+      startSession({ id, type: "pwa-chrome", configuration: { name: "app", urlFilter: APP_FILTER } });
+    const first = startRoot("first");
+    startRoot("second");
+    const other = startSession({ id: "other", type: "node", configuration: { name: "other" } });
+    other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+
+    // Act
+    await controller.stopDebugging("first");
+    endSession(first.session);
+    finishLaunch[0](false);
+    await new Promise((resolve) => setImmediate(resolve));
+    await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["first", "second"]);
   });
 
   test("stopping the newer of two launches with the same name leaves the older one waiting", async () => {

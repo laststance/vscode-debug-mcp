@@ -41,6 +41,8 @@ async function ensureConnected(): Promise<void> {
 const sessionIdInput = {
   sessionId: z
     .string()
+    // Anything else, such as "..", would change the path of the request
+    .regex(/^[\w-]+$/, "Use an id from sessions in get_debug_state")
     .optional()
     .describe(
       "Session to use: an id from sessions in get_debug_state. The id of a parent also covers the sessions below it and stays valid when a page navigates. " +

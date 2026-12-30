@@ -218,15 +218,45 @@ describe("sessionId reaches every operation that talks to one session", () => {
     ]);
   });
 
-  test("a request with a broken body still goes to the chosen session", async () => {
+  test("a sessionId outside the path is refused, so no other session moves", async () => {
     // Arrange
     calls.length = 0;
 
     // Act
-    await fetch(`${base}/sessions/server/debug/stop`, { method: "POST", body: '{"broken' });
+    const inBody = await post("/debug/stop", { sessionId: "server" });
+    const nullInBody = await post("/debug/stop", { sessionId: null });
+    const inQuery = await fetch(`${base}/state?sessionId=server`);
 
     // Assert
-    assert.deepEqual(calls, ["stopDebugging: server"]);
+    assert.deepEqual([inBody.status, nullInBody.status, inQuery.status], [400, 400, 400]);
+    assert.match((await inBody.json()).error, /\/sessions\/<id>\/debug\/stop/);
+    assert.deepEqual(calls, []);
+  });
+
+  test("a broken body is refused, so a mistyped stop does not end a session", async () => {
+    // Arrange
+    calls.length = 0;
+    const stop = (body) => fetch(`${base}/debug/stop`, { method: "POST", body });
+
+    // Act
+    const broken = await stop('{"sessionId":"server"');
+    const notAnObject = await stop("null");
+
+    // Assert
+    assert.deepEqual([broken.status, notAnObject.status], [400, 400]);
+    assert.deepEqual(calls, []);
+  });
+
+  test("a request without a body works", async () => {
+    // Arrange
+    calls.length = 0;
+
+    // Act
+    const response = await fetch(`${base}/debug/stop`, { method: "POST" });
+
+    // Assert
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls, ["stopDebugging: undefined"]);
   });
 
   test("operations that belong to all of VS Code have no path for one session", async () => {
