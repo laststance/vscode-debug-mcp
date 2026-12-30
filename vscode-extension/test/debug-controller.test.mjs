@@ -309,6 +309,30 @@ describe("launch answers in bounded time and says why it failed", () => {
     });
   });
 
+  test("a launch that gets through right after its time limit is not reported as pending", async () => {
+    // Arrange
+    const controller = createController();
+    let answerUrl;
+    const launches = holdLaunches(() => {
+      const root = startChromeAttach({ isWaiting: true });
+      startPage({
+        id: "page",
+        parentSession: root,
+        answers: { evaluate: () => new Promise((resolve) => (answerUrl = resolve)) },
+      });
+      return root;
+    });
+    const launching = controller.launchDebug(config);
+    while (!answerUrl) await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Act
+    launches[0].settle(true);
+    answerUrl({ result: "'https://app.example/'" });
+
+    // Assert
+    assert.deepEqual(await launching, { success: true });
+  });
+
   test("placeholders in the adapter's error are filled in", async () => {
     // Arrange
     const controller = createController();
@@ -729,6 +753,32 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.ok(Date.now() - startedAt < 1_500, "the wait took longer than its limit and one state read");
   });
 
+  test("a parent's id does not reach another child while the focused one does not answer", async () => {
+    // Arrange
+    const parent = createEarlierSession({ id: "parent", threadIds: [] });
+    const silent = createEarlierSession({
+      id: "silent",
+      parentSession: parent.session,
+      answers: { stackTrace: () => new Promise(() => {}) },
+    });
+    const controller = createController({ activeSession: silent.session });
+    const sent = [];
+    const other = startSession({
+      id: "other",
+      type: "node",
+      parentSession: parent.session,
+      answers: { evaluate: (request) => sent.push(request) && { result: "1" }, stackTrace: { stackFrames: [{ id: 1 }] } },
+    });
+    other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+
+    // Act
+    const evaluated = await controller.evaluate("count = 0", undefined, "repl", "parent");
+
+    // Assert
+    assert.match(evaluated.error, /debugger of "silent" does not say whether it is paused/);
+    assert.deepEqual(sent, []);
+  });
+
   test("stop does not guess when a program recorded as paused does not answer", async (context) => {
     // Arrange
     let isSilent = false;
@@ -845,6 +895,48 @@ describe("a session that ran before the extension activated keeps a correct stat
     // Assert
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["server", "client"]);
+  });
+
+  test("a compound whose one session fails can still be cancelled", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = createController();
+    fakeVscode.compounds = [{ name: "Full stack", configurations: ["Server", "Client"] }];
+    holdLaunches();
+    const launching = controller.launchDebug("Full stack");
+    const server = startSession({ id: "server", name: "Server", type: "node", isWaiting: true });
+    startSession({ id: "client", name: "Client", type: "pwa-chrome", isWaiting: true });
+    server.emit({ type: "response", command: "launch", success: false, message: "Cannot find app.js" });
+    const launch = await launching;
+    endSession(server.session);
+    const other = startSession({ id: "other", name: "my script", type: "node" });
+    other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+
+    // Act
+    const stop = await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(launch, { success: false, error: "Cannot find app.js" });
+    assert.deepEqual(stop, { success: true });
+    assert.deepEqual(fakeVscode.stoppedSessions, ["client"]);
+  });
+
+  test("a compound and a launch of one of its members keep their own sessions", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = createController();
+    fakeVscode.compounds = [{ name: "Full stack", configurations: ["Server", "Client"] }];
+    holdLaunches();
+    void controller.launchDebug("Full stack");
+    startSession({ id: "member", name: "Server", type: "node", isWaiting: true });
+    void controller.launchDebug({ type: "node", request: "launch", name: "Server", timeout: 1 });
+    startSession({ id: "alone", name: "Server", type: "node", isWaiting: true });
+
+    // Act
+    await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["alone"]);
   });
 
   test("cancelling a launch leaves an earlier program that the user focused meanwhile", async () => {
