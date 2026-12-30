@@ -5,6 +5,7 @@
 - Debug several programs at once, such as a Next.js server and its client. Put `/sessions/<id>` in front of a path to choose the session, for example `POST /sessions/<id>/debug/stepOver`, or send `sessionId` with the MCP tools. `GET /sessions/<id>/state?wait=stopped` waits for that session only. The paths without it work as before. The MCP server needs version 0.3.0 for it ([#20](https://github.com/laststance/vscode-debug-mcp/issues/20)).
 - `GET /state` returns the `sessionId` it is about, and `parentId`, `state` and `threadId` for every session in `sessions` ([#20](https://github.com/laststance/vscode-debug-mcp/issues/20)).
 - The state stays correct when the extension is installed, enabled or updated during a debug session. Before, it said `running` after the first step, although the program was paused ([#19](https://github.com/laststance/vscode-debug-mcp/issues/19)).
+- **Changed:** a request whose body is not a JSON object gets `400`. Before, the bridge ignored the broken body, so a mistyped `POST /debug/stop` still stopped a session.
 - webpack dev server: page loads stay fast after more breakpoints are added to a file. In the Next.js App Router, two breakpoints in a `page.jsx` paused the page over 200 times per load ([#13](https://github.com/laststance/vscode-debug-mcp/issues/13)).
 
 ## 0.2.2
