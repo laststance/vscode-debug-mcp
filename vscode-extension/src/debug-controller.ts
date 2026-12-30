@@ -345,7 +345,8 @@ export class DebugController {
 
     if (sessionId !== undefined) {
       const chosen = this.sessions.get(sessionId);
-      return chosen ? this.pickRunning(chosen) : { error: describeUnknownSession(sessionId) };
+      if (!chosen) return { error: describeUnknownSession(sessionId) };
+      return isJsDebugRoot(chosen) ? this.pickRunning(chosen) : { session: chosen, threadId: null };
     }
 
     const pendingLaunch = this.resolvePendingLaunch();
@@ -385,13 +386,14 @@ export class DebugController {
   }
 
   /**
-   * Whether a request for `sessionId` is about this session. The id of a launched session covers
-   * everything below it, because js-debug runs the program there. Any other id means that session alone.
+   * Whether a request for `sessionId` is about this session. The id of a session launched with js-debug
+   * covers everything below it, because the program runs there. Any other id means that session alone:
+   * with debugpy, the launched session is a process of its own and its children are further processes.
    */
   private isChosen(session: vscode.DebugSession, sessionId?: string): boolean {
     if (sessionId === undefined || session.id === sessionId) return true;
     const chosen = this.sessions.get(sessionId);
-    return chosen !== undefined && !chosen.parentSession && isWithin(session, sessionId);
+    return chosen !== undefined && isJsDebugRoot(chosen) && isWithin(session, sessionId);
   }
 
   /** Launch the caller most likely asks about: the newest one that is not finished. */
@@ -582,8 +584,11 @@ export class DebugController {
    * @param sessionId - Report on this session instead of the one the bridge would follow.
    */
   async getState(sessionId?: string): Promise<DebugStateReport> {
-    await Promise.all([this.refreshEarlierSessions(), this.refreshPageUrls()]);
-    return this.describeState(sessionId);
+    const [unanswered] = await Promise.all([this.refreshEarlierSessions(), this.refreshPageUrls()]);
+    const report = this.describeState(sessionId);
+    const isGuess = report.state === "running" && report.sessionId !== null && unanswered.has(report.sessionId);
+    if (isGuess) report.reason = describeSilentSession(this.sessions.get(report.sessionId ?? ""));
+    return report;
   }
 
   /** Builds the report from what is known right now, without asking the debugger. */
@@ -775,7 +780,7 @@ export class DebugController {
         const isCompound = launch.members.length > 1;
         // With another launch of this name, it can be that one's session. VS Code settles the right one
         const hasTwin = [...this.pendingLaunches].some(
-          (other) => other !== launch && other.configName === launch.configName,
+          (other) => other !== launch && other.members.some((member) => isMember(member, session)),
         );
         if (!isCompound && !hasTwin) this.pendingLaunches.delete(launch);
         // The other sessions of a compound go on
@@ -833,9 +838,11 @@ export class DebugController {
       this.pendingLaunches.delete(launch);
       // With several launches of one name, a session that still waits belongs to another one
       for (const root of this.findLaunchedRoots(launch)) {
-        const other = [...this.pendingLaunches].find(({ members }) =>
-          members.some((member) => isMember(member, root)),
-        );
+        const { name } = root.configuration;
+        const others = [...this.pendingLaunches].filter(({ members }) => members.some((member) => isMember(member, root)));
+        const other =
+          others.find((candidate) => !this.findLaunchedRoots(candidate).some(({ configuration }) => configuration.name === name)) ??
+          others.at(-1);
         other?.rootIds.add(root.id);
       }
     }
@@ -900,6 +907,8 @@ export class DebugController {
         error: `${NO_SESSION_YET}. Cancel it in VS Code, because other sessions are running`,
       };
     }
+    // VS Code can settle the launch before it reports the end of a session, so give them up now
+    for (const { id } of roots) launch.rootIds.delete(id);
     // VS Code settles the launch, and with it our record. Called without a session, it also cancels a running preLaunchTask
     if (roots.length === 0) await vscode.debug.stopDebugging();
     else await Promise.all(roots.map((root) => vscode.debug.stopDebugging(root)));
@@ -1228,6 +1237,12 @@ async function isThreadPaused(session: vscode.DebugSession, threadId: number): P
   } catch {
     return false;
   }
+}
+
+/** Whether this is a session launched with js-debug. It has no threads; the program runs in sessions below it. */
+function isJsDebugRoot(session: vscode.DebugSession): boolean {
+  const isJsDebug = BROWSER_SESSION_TYPES.has(session.type) || NODE_SESSION_TYPES.has(session.type);
+  return !session.parentSession && isJsDebug;
 }
 
 /** Whether js-debug drives a browser through this session. */

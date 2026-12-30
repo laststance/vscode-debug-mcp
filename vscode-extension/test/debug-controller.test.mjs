@@ -816,6 +816,23 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.match(step.error, /debugger of "parent" does not say whether it is paused/);
   });
 
+  test("state says so when a program does not tell whether it is paused", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const earlier = createEarlierSession({ id: "earlier", answers: { stackTrace: () => new Promise(() => {}) } });
+    const controller = createController({ activeSession: earlier.session });
+
+    // Act
+    const answer = controller.getState();
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(1_000);
+    const state = await answer;
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.match(state.reason, /debugger of "earlier" does not say whether it is paused/);
+  });
+
   test("stop does not guess when a program recorded as paused does not answer", async (context) => {
     // Arrange
     let isSilent = false;
@@ -1340,6 +1357,25 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     assert.deepEqual(requests, []);
   });
 
+  test("a Python process that runs again does not hand its frame over to a paused subprocess", async () => {
+    // Arrange
+    const controller = createController();
+    const sent = [];
+    const answers = { evaluate: (request) => sent.push(request), stackTrace: { stackFrames: [{ id: 1 }] } };
+    const main = startSession({ id: "main", type: "debugpy" });
+    const subprocess = startSession({ id: "subprocess", type: "debugpy", parentSession: main.session, answers });
+    subprocess.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+
+    // Act
+    const state = await controller.getState("main");
+    await controller.evaluate("count = 0", 1, "repl", "main");
+
+    // Assert
+    assert.equal(state.sessionId, "main");
+    assert.equal(state.state, "running");
+    assert.deepEqual(sent, []);
+  });
+
   test("children of a variable are read from the session that owns it", async () => {
     // Arrange
     const { controller, requests } = startServerAndClient();
@@ -1505,6 +1541,32 @@ describe("sessionId chooses between sessions that are paused at the same time", 
       };
       return { controller, stop };
     }
+
+    test("three of them, started in reverse order, are cancelled one by one", async () => {
+      // Arrange
+      const controller = createController();
+      const launches = holdLaunches();
+      const ids = ["first", "second", "third"];
+      for (const _id of ids) void controller.launchDebug({ type: "node", request: "launch", name: "app", timeout: 1 });
+      for (const index of [2, 1, 0]) {
+        launches[index].root = startSession({ id: ids[index], name: "app", type: "node", isWaiting: true }).session;
+      }
+
+      // Act
+      const stoppedAtOnce = [];
+      for (let count = 0; count < 3; count++) {
+        const before = fakeVscode.stoppedSessions.length;
+        await controller.stopDebugging();
+        const stopped = fakeVscode.stoppedSessions.slice(before);
+        stoppedAtOnce.push(stopped.length);
+        for (const id of stopped) endSession({ id });
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      // Assert
+      assert.deepEqual(stoppedAtOnce, [1, 1, 1]);
+      assert.deepEqual([...fakeVscode.stoppedSessions].sort(), ["first", "second", "third"]);
+    });
 
     test("a failure of one keeps the other one cancellable", async () => {
       // Arrange

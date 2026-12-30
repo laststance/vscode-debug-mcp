@@ -162,7 +162,7 @@ curl -s "http://127.0.0.1:7779/sessions/<server id>/state?wait=stopped"
 curl -s -X POST http://127.0.0.1:7779/sessions/<server id>/debug/stepOver   # the client stays where it is
 ```
 
-- Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. It also covers the sessions below it, where js-debug runs the program. A page that navigates gets a new session there, but the launched one keeps its `id`. Any other `id` means that session alone.
+- Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. With js-debug (Node.js, Chrome, Edge) it also covers the sessions below it, where the program runs. A page that navigates gets a new session there, but the launched one keeps its `id`. Any other `id` means that session alone, also with debuggers such as debugpy, where the launched session is a process itself.
 - `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, use its own id with them: the `sessionId` in the answer of `GET /state`.
 - `POST /sessions/<id>/debug/stop` stops the whole launch that session belongs to.
 - When the session is gone, operations return an `error`, and its state is `inactive` with a `reason`.
