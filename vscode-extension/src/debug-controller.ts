@@ -258,13 +258,13 @@ export class DebugController {
    */
   private assignToLaunch(session: vscode.DebugSession): void {
     if (session.parentSession) return;
-    const candidates = [...this.pendingLaunches].filter(({ sessionNames }) =>
-      sessionNames.includes(session.configuration.name),
-    );
-    // Launches with the same name get their sessions in the order they were started
+    const { name } = session.configuration;
+    const candidates = [...this.pendingLaunches].filter(({ sessionNames }) => sessionNames.includes(name));
+    // Launches with the same name get their sessions in the order they were started, one of each name
     const launch =
-      candidates.find(({ rootIds, sessionNames }) => rootIds.size < sessionNames.length) ??
-      candidates.at(-1);
+      candidates.find(
+        (candidate) => !this.findLaunchedRoots(candidate).some((root) => root.configuration.name === name),
+      ) ?? candidates.at(-1);
     launch?.rootIds.add(session.id);
   }
 
@@ -302,8 +302,10 @@ export class DebugController {
    */
   private async resolveTarget(sessionId?: string): Promise<DebugTarget | { error: string }> {
     const unanswered = await this.refreshEarlierSessions(sessionId);
-    if (sessionId === undefined && this.activeSessionId != null && unanswered.has(this.activeSessionId)) {
-      return { error: describeSilentSession(this.sessions.get(this.activeSessionId)) };
+    // It could be paused, and would then be the one the caller means
+    const focusedId = this.activeSessionId;
+    if (focusedId != null && focusedId !== sessionId && unanswered.has(focusedId)) {
+      return { error: describeSilentSession(this.sessions.get(focusedId)) };
     }
     // A paused session wins whatever its URL is, so save the round trip
     if (this.resolvePausedSessionId(sessionId) == null) await this.refreshPageUrls();
@@ -382,7 +384,7 @@ export class DebugController {
     const active =
       this.activeSessionId != null ? this.sessions.get(this.activeSessionId) : undefined;
     const followed = active ?? [...this.sessions.values()].at(-1);
-    return followed && rootOf(followed);
+    return followed && this.liveRootOf(followed);
   }
 
   /**
@@ -629,11 +631,11 @@ export class DebugController {
         clearTimeout(timer);
       });
 
-      if (sessionId !== undefined && !this.sessions.has(sessionId)) endWait();
+      const isChosenUnknown = sessionId !== undefined && !this.sessions.has(sessionId);
       // An earlier session can still be recorded as paused, although it runs again. Its next answer decides
       const pausedIds = [...this.stoppedThreads.keys()].filter((id) => this.trackedSessionIds.has(id));
-      if (pausedIds.some(isInScope)) endWait();
-      void this.pollEarlierSessions(polling.signal, sessionId);
+      if (isChosenUnknown || pausedIds.some(isInScope)) endWait();
+      else void this.pollEarlierSessions(polling.signal, sessionId);
     });
     polling.abort();
     if (isTimeUp) {
@@ -736,21 +738,23 @@ export class DebugController {
     const adapterError = new Promise<{ success: boolean; error: string }>((resolve) => {
       onLaunchFailed = (session, error) => {
         if (!launch.rootIds.has(session.id)) return;
-        // `startDebugging` stays open behind VS Code's error dialog, but this launch is over
-        this.pendingLaunches.delete(launch);
+        // `startDebugging` stays open behind VS Code's error dialog, but this session is over.
+        // Other sessions of a compound can still wait
+        launch.rootIds.delete(session.id);
+        if (launch.sessionNames.length === 1) this.pendingLaunches.delete(launch);
         resolve({ success: false, error });
       };
       this.events.on("launchFailed", onLaunchFailed);
     });
 
     try {
-      const outcome = await withTimeout(
-        Promise.race([adapterError, this.startDebugging(folder, config, launch)]),
-        timeoutMs,
-      );
+      const starting = this.startDebugging(folder, config, launch);
+      const outcome = await withTimeout(Promise.race([adapterError, starting]), timeoutMs);
       if (outcome) return outcome;
 
       await this.refreshPageUrls();
+      // It can have ended while the pages answered
+      if (!this.pendingLaunches.has(launch)) return await Promise.race([adapterError, starting]);
       return {
         success: false,
         pending: true,
