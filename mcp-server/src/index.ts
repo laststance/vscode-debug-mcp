@@ -45,7 +45,7 @@ const sessionIdInput = {
     .regex(/^[\w-]+$/, "Use an id from sessions in get_debug_state")
     .optional()
     .describe(
-      "Session to use: an id from sessions in get_debug_state. The id of a launched session (parentId null) also covers the sessions below it and stays valid when a page navigates. " +
+      "Session to use: an id from sessions in get_debug_state. With Node.js, Chrome and Edge, the id of a launched session (parentId null) also covers the sessions below it and stays valid when a page navigates. " +
         "Default: the paused session, the focused one if several are paused.",
     ),
 };
