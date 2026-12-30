@@ -682,7 +682,13 @@ export class DebugController {
     if (sessionId !== undefined) {
       const chosen = this.sessions.get(sessionId);
       if (!chosen) return { success: false, error: describeUnknownSession(sessionId) };
-      await vscode.debug.stopDebugging(rootOf(chosen));
+      const root = rootOf(chosen);
+      const launch = [...this.pendingLaunches].find(
+        (pending) =>
+          pending.configName === root.configuration.name && this.isLaunchedBy(pending, root),
+      );
+      await vscode.debug.stopDebugging(root);
+      if (launch) this.pendingLaunches.delete(launch);
       return { success: true };
     }
 

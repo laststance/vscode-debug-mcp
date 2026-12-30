@@ -197,11 +197,10 @@ async function main() {
     sessions.filter((session) => session.state === "stopped").length === 2,
   );
 
-  const [serverLine, clientLine] = [await topLine(server), await topLine(client)];
-  await request("POST", "/debug/stepOver", { sessionId: server });
+  await request("POST", "/debug/stepInto", { sessionId: server });
   await request("GET", `/state?wait=stopped&sessionId=${server}`);
-  assert("The chosen session moves to another line", (await topLine(server)) !== serverLine);
-  assert("The other session stays on its line", (await topLine(client)) === clientLine);
+  assert("The chosen session steps into main()", (await topLine(server)) === 13);
+  assert("The other session stays on its line", (await topLine(client)) === 23);
 
   await request("POST", "/debug/stop", { sessionId: client });
   await sleep(1000);

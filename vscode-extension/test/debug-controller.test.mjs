@@ -816,6 +816,28 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     // Assert
     assert.deepEqual(fakeVscode.stoppedSessions, ["server-root"]);
   });
+
+  test("stop with the id of a launch that still waits for its page cancels it", async () => {
+    // Arrange
+    const controller = createController();
+    fakeVscode.startDebugging = () => new Promise(() => {});
+    void controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
+    const { session: root } = startSession({
+      id: "root",
+      type: "pwa-chrome",
+      configuration: { name: "app", urlFilter: APP_FILTER },
+    });
+
+    // Act
+    const stop = await controller.stopDebugging("root");
+    endSession(root);
+    const state = await controller.getState();
+
+    // Assert
+    assert.deepEqual(stop, { success: true });
+    assert.deepEqual(fakeVscode.stoppedSessions, ["root"]);
+    assert.equal(state.state, "inactive");
+  });
 });
 
 describe("variables stay small enough for an agent to read", () => {
