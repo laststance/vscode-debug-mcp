@@ -283,6 +283,8 @@ describe("launch answers in bounded time and says why it failed", () => {
     assert.equal(result.success, false);
     assert.equal(result.pending, true);
     assert.match(result.error, /Waiting for a page that matches urlFilter "https:\/\/app\.example\/\*"/);
+    assert.match(result.error, /cancel with POST \/sessions\/root\/debug\/stop/);
+    assert.equal(result.sessionId, "root");
   });
 
   test("a refused connection is reported while VS Code still shows its error dialog", async () => {
@@ -779,6 +781,39 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.deepEqual(sent, []);
   });
 
+  test("a program known to be paused can be stepped although its debugger answers slowly", { timeout: 6_000 }, async () => {
+    // Arrange
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        stackTrace: () => new Promise((resolve) => setTimeout(resolve, 1_200, { stackFrames: [{ id: 1 }] })),
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    await controller.waitForStopped(3_000);
+
+    // Act
+    const step = await controller.stepOver();
+
+    // Assert
+    assert.deepEqual(step, { success: true });
+    assert.ok(earlier.requests.includes("next"));
+  });
+
+  test("a silent program does not hand an operation over to its paused child", async () => {
+    // Arrange
+    const parent = createEarlierSession({ id: "parent", answers: { stackTrace: () => new Promise(() => {}) } });
+    const controller = createController({ activeSession: parent.session });
+    const child = startSession({ id: "child", type: "node", parentSession: parent.session, answers: { next: {} } });
+    child.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+
+    // Act
+    const step = await controller.stepOver("parent");
+
+    // Assert
+    assert.match(step.error, /debugger of "parent" does not say whether it is paused/);
+  });
+
   test("stop does not guess when a program recorded as paused does not answer", async (context) => {
     // Arrange
     let isSilent = false;
@@ -886,7 +921,7 @@ describe("a session that ran before the extension activated keeps a correct stat
     void controller.launchDebug({ type: "node", request: "launch", name: "worker", timeout: 1 });
     void controller.launchDebug("Full stack");
     startSession({ id: "server", name: "Server", type: "node", isWaiting: true });
-    startSession({ id: "client", name: "Client", type: "pwa-chrome", isWaiting: true });
+    startSession({ id: "client", name: "Client", type: "pwa-chrome", workspaceFolder: { name: "web" }, isWaiting: true });
     startSession({ id: "mine", name: "my script", type: "node" });
 
     // Act
@@ -916,7 +951,7 @@ describe("a session that ran before the extension activated keeps a correct stat
     const stop = await controller.stopDebugging();
 
     // Assert
-    assert.deepEqual(launch, { success: false, error: "Cannot find app.js" });
+    assert.deepEqual(launch, { success: false, error: "Cannot find app.js", pending: true });
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["client"]);
   });
@@ -937,6 +972,27 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.deepEqual(fakeVscode.stoppedSessions, ["alone"]);
+  });
+
+  test("a compound does not take a session of the same name from another folder, or a second one", async (context) => {
+    // Arrange
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = createController();
+    fakeVscode.compounds = [{ name: "Full stack", configurations: [{ name: "Server", folder: "api" }, "Client"] }];
+    holdLaunches();
+    void controller.launchDebug("Full stack");
+    const start = (id, name, folder) =>
+      startSession({ id, name, type: "node", workspaceFolder: { name: folder }, isWaiting: true });
+    start("other-folder", "Server", "web");
+    start("server", "Server", "api");
+    start("client", "Client", "web");
+    start("second-client", "Client", "web");
+
+    // Act
+    await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server", "client"]);
   });
 
   test("cancelling a launch leaves an earlier program that the user focused meanwhile", async () => {
@@ -1393,6 +1449,33 @@ describe("sessionId chooses between sessions that are paused at the same time", 
       };
       return { controller, stop };
     }
+
+    test("a failure of one keeps the other one cancellable", async () => {
+      // Arrange
+      const controller = createController();
+      const launches = holdLaunches();
+      const launchApp = () => controller.launchDebug({ type: "node", request: "launch", name: "app", timeout: 1 });
+      const older = launchApp();
+      void launchApp();
+      // The sessions arrive in reverse order, so the bridge takes the first one for the older launch's
+      const newerRoot = startSession({ id: "newer", name: "app", type: "node", isWaiting: true });
+      const olderRoot = startSession({ id: "older", name: "app", type: "node", isWaiting: true });
+      launches[0].root = olderRoot.session;
+      launches[1].root = newerRoot.session;
+      newerRoot.emit({ type: "response", command: "launch", success: false, message: "Cannot find app.js" });
+      await older;
+      endSession(newerRoot.session);
+      launches[1].settle(false);
+      const other = startSession({ id: "other", type: "node" });
+      other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Act
+      await controller.stopDebugging();
+
+      // Assert
+      assert.deepEqual(fakeVscode.stoppedSessions, ["older"]);
+    });
 
     for (const rootIds of [["older", "newer"], ["newer", "older"]]) {
       test(`stopping one keeps the other one cancellable (${rootIds.join(" session first, then ")})`, async () => {

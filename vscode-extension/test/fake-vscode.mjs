@@ -102,12 +102,13 @@ export function holdLaunches(createRoot = () => undefined) {
  * `answers` maps a DAP command to its response, or to a function of the arguments.
  * `emit` sends a message from the adapter, `receive` one from VS Code to the adapter.
  */
-export function startSession({ id, name = id, type, parentSession, configuration = {}, answers = {}, isWaiting = false }) {
+export function startSession({ id, name = id, type, parentSession, workspaceFolder, configuration = {}, answers = {}, isWaiting = false }) {
   const session = {
     id,
     name,
     type,
     parentSession,
+    workspaceFolder,
     // VS Code puts the name of the config into the configuration of the session it creates
     configuration: { name, ...configuration },
     customRequest: async (command, args) => {

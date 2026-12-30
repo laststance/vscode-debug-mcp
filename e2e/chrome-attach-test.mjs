@@ -225,6 +225,10 @@ async function main() {
   assert("State is 'inactive'", stopped.state === "inactive", stopped);
   await openPage(`${LOGIN}/login`);
   await sleep(300);
+  const waitingLaunch = await bridge("POST", "/debug/launch", { config: attachConfig });
+  await bridge("POST", `/sessions/${waitingLaunch.sessionId}/debug/stop`);
+  const cancelledById = await stateWhen((state) => state.state === "inactive");
+  assert("A launch that still waits can be stopped by its session", cancelledById.state === "inactive", cancelledById);
   await bridge("POST", "/debug/launch", { config: attachConfig });
   const stopWhileWaiting = await bridge("POST", "/debug/stop");
   const cancelled = await stateWhen((state) => state.state === "inactive");
