@@ -126,7 +126,7 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | Threads | `GET /debug/threads` |
 | Stop the session, or cancel a waiting launch | `POST /debug/stop` |
 
-Everything except the health check, the breakpoints and the launch also takes a `sessionId`: in the query of a `GET`, in the body of a `POST`. See [Several sessions](#several-sessions).
+Put `/sessions/<id>` in front of the path to choose the session, for example `POST /sessions/<id>/debug/stepOver`. This works for everything except the health check, the breakpoints and the launch. See [Several sessions](#several-sessions).
 
 Example — attach to a running Chrome and break on a click handler:
 
@@ -155,17 +155,17 @@ curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in 
 
 ### Several sessions
 
-Without `sessionId`, the bridge talks to the paused session, and to the focused one if several are paused. To debug two programs at once, for example a Next.js server and its client, look up their `id` in `sessions` and send it as `sessionId`:
+By default, the bridge talks to the paused session, and to the focused one if several are paused. To debug two programs at once, for example a Next.js server and its client, look up their `id` in `sessions` and put it in the path:
 
 ```bash
-curl -s "http://127.0.0.1:7779/state?wait=stopped&sessionId=<server id>"
-curl -s -X POST http://127.0.0.1:7779/debug/stepOver -d '{"sessionId":"<server id>"}'   # the client stays where it is
+curl -s "http://127.0.0.1:7779/sessions/<server id>/state?wait=stopped"
+curl -s -X POST http://127.0.0.1:7779/sessions/<server id>/debug/stepOver   # the client stays where it is
 ```
 
 - Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. js-debug runs the program in sessions below it, and a page that navigates gets a new one, but the launched session keeps its `id`.
-- `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, send its own id with them: the `sessionId` in the answer of `GET /state`.
-- `POST /debug/stop` with a `sessionId` stops the whole launch that session belongs to.
-- When the session is gone, operations return an `error`, and `GET /state` returns `inactive` with a `reason`.
+- `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, use its own id with them: the `sessionId` in the answer of `GET /state`.
+- `POST /sessions/<id>/debug/stop` stops the whole launch that session belongs to.
+- When the session is gone, operations return an `error`, and its state is `inactive` with a `reason`.
 
 ### Launch time limit
 

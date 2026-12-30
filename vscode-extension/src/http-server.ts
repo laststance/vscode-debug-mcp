@@ -83,14 +83,13 @@ export class BridgeServer {
     requestTarget: string,
     body: Record<string, unknown>,
   ): Promise<unknown> {
-    const { pathname: url, searchParams } = new URL(requestTarget, "http://127.0.0.1");
+    const { pathname, searchParams } = new URL(requestTarget, "http://127.0.0.1");
+    const { sessionId, url } = readSessionPath(pathname);
 
-    // Session the caller chose. A GET has no body, so it comes in the query
-    const sessionId = readSessionId(method === "GET" ? searchParams.get("sessionId") : body.sessionId);
-
-    // Health check
-    if (url === "/health" && method === "GET") {
-      return { status: "ok", version: EXTENSION_VERSION };
+    // Breakpoints and launches belong to all of VS Code, so these have no path for one session
+    if (sessionId === undefined) {
+      const answer = this.routeForVsCode(method, url, body);
+      if (answer !== undefined) return answer;
     }
 
     // Debug state
@@ -103,41 +102,7 @@ export class BridgeServer {
       return this.controller.waitForStopped(readWaitTimeoutMs(searchParams), sessionId);
     }
 
-    // Breakpoint operations
-    if (url === "/breakpoint" && method === "POST") {
-      return this.controller.setBreakpoint(
-        requireString(body, "file"),
-        requireNumber(body, "line"),
-        {
-          condition: body.condition as string | undefined,
-          hitCondition: body.hitCondition as string | undefined,
-          logMessage: body.logMessage as string | undefined,
-        },
-      );
-    }
-
-    if (url === "/breakpoint" && method === "DELETE") {
-      return this.controller.removeBreakpoint(
-        requireString(body, "file"),
-        requireNumber(body, "line"),
-      );
-    }
-
-    if (url === "/breakpoints" && method === "GET") {
-      return this.controller.listBreakpoints();
-    }
-
     // Debug session control
-    if (url === "/debug/launch" && method === "POST") {
-      const config = body.configName
-        ? (body.configName as string)
-        : (body.config as import("vscode").DebugConfiguration);
-      if (!config) {
-        throw new RouteError(400, "Provide either configName or config");
-      }
-      return this.controller.launchDebug(config);
-    }
-
     if (url === "/debug/stop" && method === "POST") {
       return this.controller.stopDebugging(sessionId);
     }
@@ -194,7 +159,56 @@ export class BridgeServer {
       return this.controller.getThreads(sessionId);
     }
 
-    throw new RouteError(404, `Unknown route: ${method} ${url}`);
+    throw new RouteError(404, `Unknown route: ${method} ${pathname}`);
+  }
+
+  /** Runs the operations that are not about one session. Returns undefined when the route is another one. */
+  private routeForVsCode(
+    method: string,
+    url: string,
+    body: Record<string, unknown>,
+  ): unknown {
+    // Health check
+    if (url === "/health" && method === "GET") {
+      return { status: "ok", version: EXTENSION_VERSION };
+    }
+
+    // Breakpoint operations
+    if (url === "/breakpoint" && method === "POST") {
+      return this.controller.setBreakpoint(
+        requireString(body, "file"),
+        requireNumber(body, "line"),
+        {
+          condition: body.condition as string | undefined,
+          hitCondition: body.hitCondition as string | undefined,
+          logMessage: body.logMessage as string | undefined,
+        },
+      );
+    }
+
+    if (url === "/breakpoint" && method === "DELETE") {
+      return this.controller.removeBreakpoint(
+        requireString(body, "file"),
+        requireNumber(body, "line"),
+      );
+    }
+
+    if (url === "/breakpoints" && method === "GET") {
+      return this.controller.listBreakpoints();
+    }
+
+    // Start a session
+    if (url === "/debug/launch" && method === "POST") {
+      const config = body.configName
+        ? (body.configName as string)
+        : (body.config as import("vscode").DebugConfiguration);
+      if (!config) {
+        throw new RouteError(400, "Provide either configName or config");
+      }
+      return this.controller.launchDebug(config);
+    }
+
+    return undefined;
   }
 }
 
@@ -237,11 +251,16 @@ function readWaitTimeoutMs(searchParams: URLSearchParams): number {
   return timeoutMs;
 }
 
-/** Reads the optional `sessionId`. Refuses other types, because ignoring one would move another session. */
-function readSessionId(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") throw new RouteError(400, "sessionId must be a string");
-  return value;
+/**
+ * Splits `/sessions/<id>/debug/stop` into the id and `/debug/stop`.
+ *
+ * The id is in the path, not in the body or query: a bridge that does not know it answers 404,
+ * where it would ignore an unknown field and move another session.
+ */
+function readSessionPath(pathname: string): { sessionId?: string; url: string } {
+  const match = /^\/sessions\/([^/]+)(\/.+)$/.exec(pathname);
+  if (!match) return { url: pathname };
+  return { sessionId: decodeURIComponent(match[1]), url: match[2] };
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {

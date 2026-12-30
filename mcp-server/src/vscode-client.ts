@@ -24,8 +24,7 @@ export class VSCodeClient {
     });
 
     if (!response.ok) {
-      const body = await response.text();
-      throw new Error(`Bridge request failed (${response.status}): ${body}`);
+      throw await describeFailure(path, response);
     }
 
     return response.json() as Promise<T>;
@@ -42,8 +41,7 @@ export class VSCodeClient {
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Bridge request failed (${response.status}): ${text}`);
+      throw await describeFailure(path, response);
     }
 
     return response.json() as Promise<T>;
@@ -60,8 +58,7 @@ export class VSCodeClient {
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Bridge request failed (${response.status}): ${text}`);
+      throw await describeFailure(path, response);
     }
 
     return response.json() as Promise<T>;
@@ -78,4 +75,14 @@ export class VSCodeClient {
       return false;
     }
   }
+}
+
+/** Error for an answer other than 2xx. A bridge older than 0.3.0 answers 404 to every path for one session. */
+async function describeFailure(path: string, response: Response): Promise<Error> {
+  if (response.status === 404 && path.startsWith("/sessions/")) {
+    return new Error(
+      "The installed Debug MCP Bridge extension does not know sessionId. Update it to 0.3.0 or later.",
+    );
+  }
+  return new Error(`Bridge request failed (${response.status}): ${await response.text()}`);
 }

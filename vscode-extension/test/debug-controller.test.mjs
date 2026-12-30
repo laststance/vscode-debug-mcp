@@ -502,6 +502,78 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.equal(state.state, "running");
   });
 
+  test("state stays stopped while the paused thread is slow to answer", async (context) => {
+    // Arrange
+    let isSlow = false;
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        stackTrace: () => (isSlow ? new Promise(() => {}) : { stackFrames: [{ id: 1 }] }),
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    assert.equal((await controller.getState()).state, "stopped");
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+
+    // Act
+    isSlow = true;
+    const answer = controller.getState();
+    // The time limit of stackTrace starts once the answer to threads is there
+    await new Promise((resolve) => setImmediate(resolve));
+    context.mock.timers.tick(1_000);
+    const state = await answer;
+
+    // Assert
+    assert.equal(state.state, "stopped");
+  });
+
+  test("a wait does not end with the old pause of a program that runs again", { timeout: 5_000 }, async () => {
+    // Arrange
+    let isRunning = false;
+    const other = createEarlierSession({ id: "other", pausedThreads: [1] });
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        stackTrace: async () => {
+          if (!isRunning) return { stackFrames: [{ id: 1 }] };
+          // Slower than the other session, which wakes up the wait first
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          throw new Error("Thread is not paused");
+        },
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    focusSession(other.session);
+    assert.equal((await controller.getState("earlier")).state, "stopped");
+    isRunning = true;
+    const startedAt = Date.now();
+
+    // Act
+    const state = await controller.waitForStopped(300, "earlier");
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.ok(Date.now() - startedAt >= 290, "the wait ended early");
+  });
+
+  test("a wait works with the parent of a session the user focuses", { timeout: 5_000 }, async () => {
+    // Arrange
+    const controller = createController();
+    const parent = createEarlierSession({ id: "parent", threadIds: [] });
+    const child = createEarlierSession({ id: "child", parentSession: parent.session, pausedThreads: [] });
+    focusSession(child.session);
+
+    // Act
+    const waiting = controller.waitForStopped(4_000, "parent");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    child.pausedThreads.add(1);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "stopped");
+    assert.equal(state.sessionId, "child");
+  });
+
   test("a wait ends when the earlier program ends", { timeout: 5_000 }, async () => {
     // Arrange
     const earlier = createEarlierSession({ id: "earlier", pausedThreads: [] });
@@ -710,6 +782,23 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     assert.equal(stack.frames[0].name, "server");
   });
 
+  test("a paused process is chosen by its own id, although its child process is paused and focused", async () => {
+    // Arrange
+    const controller = createController();
+    const parent = startSession({ id: "parent-process", type: "pwa-node" });
+    const child = startSession({ id: "child-process", type: "pwa-node", parentSession: parent.session });
+    parent.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+    child.emit({ type: "event", event: "stopped", body: { threadId: 2 } });
+    focusSession(child.session);
+
+    // Act
+    const state = await controller.getState("parent-process");
+
+    // Assert
+    assert.equal(state.sessionId, "parent-process");
+    assert.equal(state.threadId, 1);
+  });
+
   test("children of a variable are read from the session that owns it", async () => {
     // Arrange
     const { controller, requests } = startServerAndClient();
@@ -802,6 +891,30 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     // Assert
     assert.deepEqual(stop, { success: true });
     assert.deepEqual(fakeVscode.stoppedSessions, ["server-root"]);
+  });
+
+  test("stopping the newer of two launches with the same name leaves the older one waiting", async () => {
+    // Arrange
+    const controller = createController();
+    fakeVscode.startDebugging = () => new Promise(() => {});
+    const launchApp = () =>
+      controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
+    const startRoot = (id) =>
+      startSession({ id, type: "pwa-chrome", configuration: { name: "app", urlFilter: APP_FILTER } }).session;
+    void launchApp();
+    const older = startRoot("older");
+    void launchApp();
+    const newer = startRoot("newer");
+
+    // Act
+    await controller.stopDebugging("newer");
+    endSession(newer);
+    await controller.stopDebugging();
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["newer", older.id]);
+    endSession(older);
+    assert.equal((await controller.getState()).state, "inactive");
   });
 
   test("stop with an id leaves a launch that still waits", async () => {

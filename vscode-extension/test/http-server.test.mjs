@@ -190,15 +190,15 @@ describe("sessionId reaches every operation that talks to one session", () => {
     calls.length = 0;
 
     // Act
-    await fetch(`${base}/state?sessionId=server`);
-    await fetch(`${base}/state?wait=stopped&sessionId=server`);
-    await fetch(`${base}/debug/callstack?sessionId=server`);
-    await fetch(`${base}/debug/threads?sessionId=server`);
+    await fetch(`${base}/sessions/server/state`);
+    await fetch(`${base}/sessions/server/state?wait=stopped`);
+    await fetch(`${base}/sessions/server/debug/callstack`);
+    await fetch(`${base}/sessions/server/debug/threads`);
     for (const action of ["stop", "continue", "stepOver", "stepInto", "stepOut", "pause", "variables"]) {
-      await post(`/debug/${action}`, { sessionId: "server" });
+      await post(`/sessions/server/debug/${action}`, {});
     }
-    await post("/debug/evaluate", { expression: "1", sessionId: "server" });
-    await post("/debug/expand", { variablesReference: 1, sessionId: "server" });
+    await post("/sessions/server/debug/evaluate", { expression: "1" });
+    await post("/sessions/server/debug/expand", { variablesReference: 1 });
 
     // Assert
     assert.deepEqual(calls, [
@@ -218,15 +218,23 @@ describe("sessionId reaches every operation that talks to one session", () => {
     ]);
   });
 
-  test("a sessionId that is not a string is refused, so no other session moves", async () => {
+  test("a request with a broken body still goes to the chosen session", async () => {
     // Arrange
     calls.length = 0;
 
     // Act
-    const response = await post("/debug/stepOver", { sessionId: 7 });
+    await fetch(`${base}/sessions/server/debug/stop`, { method: "POST", body: '{"broken' });
 
     // Assert
-    assert.equal(response.status, 400);
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, ["stopDebugging: server"]);
+  });
+
+  test("operations that belong to all of VS Code have no path for one session", async () => {
+    // Act
+    const health = await fetch(`${base}/sessions/server/health`);
+    const launch = await post("/sessions/server/debug/launch", { configName: "app" });
+
+    // Assert
+    assert.deepEqual([health.status, launch.status], [404, 404]);
   });
 });

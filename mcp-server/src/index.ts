@@ -25,12 +25,7 @@ const server = new McpServer({
 
 // ─── Connection check helper ─────────────────────────────────────────
 
-/**
- * Throws when a tool call cannot do what it was asked to. Every tool calls it first.
- *
- * @param sessionId - Session the caller chose. A bridge older than 0.3.0 ignores it and would move another session.
- */
-async function ensureConnected(sessionId?: string): Promise<void> {
+async function ensureConnected(): Promise<void> {
   const connected = await client.isConnected();
   if (!connected) {
     throw new Error(
@@ -39,15 +34,6 @@ async function ensureConnected(sessionId?: string): Promise<void> {
       "The 'Debug MCP' item in the VSCode status bar shows whether it is stopped and why; click it to start. " +
       "You can also start it via Command Palette: 'Debug MCP Bridge: Start Server'.",
     );
-  }
-  // Ask every time: a window with an older extension can take over the port
-  if (sessionId !== undefined) {
-    const state = await client.get<Record<string, unknown>>("/state");
-    if (!("sessionId" in state)) {
-      throw new Error(
-        "The installed Debug MCP Bridge extension does not know sessionId. Update it to 0.3.0 or later.",
-      );
-    }
   }
 }
 
@@ -62,9 +48,9 @@ const sessionIdInput = {
     ),
 };
 
-/** Adds the chosen session to a GET path. */
+/** Puts the chosen session in front of a bridge path. The tools for one session call it. */
 function withSession(path: string, sessionId?: string): string {
-  return sessionId === undefined ? path : `${path}?${new URLSearchParams({ sessionId })}`;
+  return sessionId === undefined ? path : `/sessions/${encodeURIComponent(sessionId)}${path}`;
 }
 
 // ─── Tools ───────────────────────────────────────────────────────────
@@ -79,15 +65,14 @@ server.tool(
     ...sessionIdInput,
   },
   async ({ waitForStopped, timeoutMs, sessionId }) => {
-    await ensureConnected(sessionId);
+    await ensureConnected();
     const query = new URLSearchParams();
-    if (sessionId !== undefined) query.set("sessionId", sessionId);
     if (waitForStopped) {
       query.set("wait", "stopped");
       if (timeoutMs !== undefined) query.set("timeoutMs", String(timeoutMs));
     }
     const search = query.toString();
-    const state = await client.get(search ? `/state?${search}` : "/state");
+    const state = await client.get(withSession(search ? `/state?${search}` : "/state", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(state, null, 2) }] };
   },
 );
@@ -174,8 +159,8 @@ server.tool(
   "Stop the debug session, or cancel a launch that still waits",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/stop", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/stop", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -185,8 +170,8 @@ server.tool(
   "Continue execution (resume from a breakpoint or pause)",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/continue", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/continue", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -196,8 +181,8 @@ server.tool(
   "Step over the next statement (execute without entering function calls)",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/stepOver", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/stepOver", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -207,8 +192,8 @@ server.tool(
   "Step into the next function call",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/stepInto", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/stepInto", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -218,8 +203,8 @@ server.tool(
   "Step out of the current function (return to caller)",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/stepOut", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/stepOut", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -229,8 +214,8 @@ server.tool(
   "Pause execution of the running program",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/pause", { sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/pause", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -240,7 +225,7 @@ server.tool(
   "Get the current call stack (list of stack frames with file paths and line numbers)",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
+    await ensureConnected();
     const result = await client.get(withSession("/debug/callstack", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
@@ -256,8 +241,8 @@ server.tool(
     ...sessionIdInput,
   },
   async ({ frameId, scope, full, sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/variables", { frameId, scope, full, sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/variables", sessionId), { frameId, scope, full });
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -272,8 +257,8 @@ server.tool(
     ...sessionIdInput,
   },
   async ({ expression, frameId, context, sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/evaluate", { expression, frameId, context, sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/evaluate", sessionId), { expression, frameId, context });
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -287,8 +272,8 @@ server.tool(
     ...sessionIdInput,
   },
   async ({ variablesReference, full, sessionId }) => {
-    await ensureConnected(sessionId);
-    const result = await client.post("/debug/expand", { variablesReference, full, sessionId });
+    await ensureConnected();
+    const result = await client.post(withSession("/debug/expand", sessionId), { variablesReference, full });
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
 );
@@ -298,7 +283,7 @@ server.tool(
   "List all threads in the current debug session",
   sessionIdInput,
   async ({ sessionId }) => {
-    await ensureConnected(sessionId);
+    await ensureConnected();
     const result = await client.get(withSession("/debug/threads", sessionId));
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   },
