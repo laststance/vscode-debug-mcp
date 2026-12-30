@@ -374,7 +374,7 @@ export class DebugController {
     if (withinId !== undefined && !this.sessions.has(withinId)) return null;
     const pausedIds = [...this.stoppedThreads.keys()].filter((id) => {
       const session = this.sessions.get(id);
-      return session && (withinId === undefined || isWithin(session, withinId));
+      return session && this.isChosen(session, withinId);
     });
     return (
       pausedIds.find((id) => id === withinId) ??
@@ -382,6 +382,16 @@ export class DebugController {
       pausedIds[0] ??
       null
     );
+  }
+
+  /**
+   * Whether a request for `sessionId` is about this session. The id of a launched session covers
+   * everything below it, because js-debug runs the program there. Any other id means that session alone.
+   */
+  private isChosen(session: vscode.DebugSession, sessionId?: string): boolean {
+    if (sessionId === undefined || session.id === sessionId) return true;
+    const chosen = this.sessions.get(sessionId);
+    return chosen !== undefined && !chosen.parentSession && isWithin(session, sessionId);
   }
 
   /** Launch the caller most likely asks about: the newest one that is not finished. */
@@ -490,7 +500,7 @@ export class DebugController {
     await Promise.all(
       [...this.sessions.values()]
         .filter(({ id }) => !this.trackedSessionIds.has(id))
-        .filter((session) => withinId === undefined || isWithin(session, withinId))
+        .filter((session) => this.isChosen(session, withinId))
         .map(async (session) => {
           const hasAnswered = await withTimeout(this.readThreads(session), THREAD_STATE_TIMEOUT_MS);
           if (!hasAnswered) unanswered.add(session.id);
@@ -628,7 +638,7 @@ export class DebugController {
   async waitForStopped(timeoutMs: number, sessionId?: string): Promise<DebugStateReport> {
     const isInScope = (id: string) => {
       const session = this.sessions.get(id);
-      return session !== undefined && (sessionId === undefined || isWithin(session, sessionId));
+      return session !== undefined && this.isChosen(session, sessionId);
     };
     const polling = new AbortController();
     let isTimeUp = false;
@@ -769,7 +779,12 @@ export class DebugController {
         );
         if (!isCompound && !hasTwin) this.pendingLaunches.delete(launch);
         // The other sessions of a compound go on
-        resolve({ success: false, error, ...(isCompound && { pending: true }) });
+        const waitingId = this.findLaunchedRoot(launch)?.id;
+        resolve({
+          success: false,
+          error,
+          ...(isCompound && { pending: true, ...(waitingId !== undefined && { sessionId: waitingId }) }),
+        });
       };
       this.events.on("launchFailed", onLaunchFailed);
     });
@@ -783,14 +798,18 @@ export class DebugController {
       // It can have ended while the pages answered
       if (!this.pendingLaunches.has(launch)) return await Promise.race([adapterError, starting]);
       const sessionId = this.findLaunchedRoot(launch)?.id;
-      const stopPath = sessionId === undefined ? "/debug/stop" : `/sessions/${sessionId}/debug/stop`;
+      // POST /debug/stop could reach another program, if this launch settles before the caller sends it
+      const howToCancel =
+        sessionId === undefined
+          ? "once it has a session, that one can be stopped; until then only VS Code can cancel it"
+          : `or cancel with POST /sessions/${sessionId}/debug/stop`;
       return {
         success: false,
         pending: true,
         ...(sessionId !== undefined && { sessionId }),
         error:
           `Not started after ${timeoutMs} ms. ${this.describeLaunchWait(launch)}. ` +
-          `It keeps waiting: poll GET /state, or cancel with POST ${stopPath}. Do not launch again.`,
+          `It keeps waiting: poll GET /state, ${howToCancel}. Do not launch again.`,
       };
     } finally {
       if (onLaunchFailed) this.events.off("launchFailed", onLaunchFailed);
@@ -841,8 +860,10 @@ export class DebugController {
     if (sessionId !== undefined) {
       const chosen = this.sessions.get(sessionId);
       if (!chosen) return { success: false, error: describeUnknownSession(sessionId) };
-      // VS Code settles a launch that still waits, and with it our record
-      await vscode.debug.stopDebugging(this.liveRootOf(chosen));
+      const root = this.liveRootOf(chosen);
+      const launch = [...this.pendingLaunches].find(({ rootIds }) => rootIds.has(root.id));
+      if (launch) return this.cancelLaunch(launch);
+      await vscode.debug.stopDebugging(root);
       return { success: true };
     }
 
@@ -882,6 +903,14 @@ export class DebugController {
     // VS Code settles the launch, and with it our record. Called without a session, it also cancels a running preLaunchTask
     if (roots.length === 0) await vscode.debug.stopDebugging();
     else await Promise.all(roots.map((root) => vscode.debug.stopDebugging(root)));
+    if (roots.length > 0 && launch.members.some(({ hasSession }) => !hasSession)) {
+      return {
+        success: false,
+        error:
+          `Stopped ${roots.length} of the ${launch.members.length} sessions of "${launch.configName}". ` +
+          "VS Code has not created the others yet, and can still start them. Poll GET /state",
+      };
+    }
     return { success: true };
   }
 
