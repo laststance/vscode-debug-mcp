@@ -155,7 +155,7 @@ Function bodies and long values are cut and marked `"truncated": true`; send `"f
 - **Start the bridge before launching debug sessions.** The DAP tracker only observes sessions created after the bridge is running. If state looks stale after IDE-driven steps, call `GET /state` to re-sync.
 - **Chrome / Edge: the bridge follows the newest page that matches `urlFilter`.** When the page leaves for a login host, the state turns to `waiting`, and back to `running` when it returns. No new launch needed.
 - **webpack dev server: breakpoints in the first render of a lazily loaded page hit from 0.2.1 on.** js-debug alone misses them ([microsoft/vscode-js-debug#2564](https://github.com/microsoft/vscode-js-debug/issues/2564)), so the bridge tells it to pause at the start of the module and bind them. Set `webRoot` to the app's folder or a folder above it. No other option or helper breakpoint is needed.
-- **Single session (current limitation).** Only the active debug session is tracked. Multi-session setups (e.g. Next.js server + client) follow the focused session — see [TODO.md](TODO.md).
+- **Several paused sessions (current limitation).** The bridge tracks every debug session and talks to the paused one. When two pause at the same time (e.g. Next.js server + client), it talks to the focused one, and a request cannot name another ([#20](https://github.com/laststance/vscode-debug-mcp/issues/20)).
 - The bridge listens on `127.0.0.1` only and is never exposed externally. A request with an `Origin` header (every cross-origin POST from a web page), or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.
 
 ## Development
