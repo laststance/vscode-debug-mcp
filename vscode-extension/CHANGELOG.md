@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- New extension icon: a loupe over a breakpoint line.
+
 ## 0.2.1
 
 - Breakpoints hit the first time a lazily loaded webpack dev server module runs, for example in the first render of a Next.js page after a client-side navigation. js-debug uses up its own entry breakpoint on a chunk with the same name ([microsoft/vscode-js-debug#2564](https://github.com/microsoft/vscode-js-debug/issues/2564)). The bridge now sets one for the module itself, in Chrome and Edge sessions that have a `webRoot`. The workaround with `"perScriptSourcemaps": "yes"` and a second breakpoint is no longer needed ([#9](https://github.com/laststance/vscode-debug-mcp/issues/9)).
