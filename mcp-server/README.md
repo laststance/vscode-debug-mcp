@@ -1,5 +1,7 @@
 # vscode-debug-mcp
 
+<img src="https://raw.githubusercontent.com/laststance/vscode-debug-mcp/main/docs/images/debug-mcp-demo.gif" width="100%" alt="Three steps in VS Code: add the MCP server to your agent, ask why cart.js prints the wrong total, then watch the agent set a breakpoint, read the variables and find the price that is a string.">
+
 MCP server that lets AI agents control the VS Code debugger — set breakpoints, launch/attach debug sessions, step through code, inspect call stacks and variables, and evaluate expressions in the paused frame.
 
 Works as a pair with the [Debug MCP Bridge](https://github.com/laststance/vscode-debug-mcp) VS Code extension:
@@ -13,7 +15,13 @@ AI Agent ──(stdio MCP)──> vscode-debug-mcp ──(HTTP 127.0.0.1:7779)�
 1. Install the **Debug MCP Bridge** extension in VS Code (Marketplace / Open VSX: `laststance.vscode-debug-mcp-bridge`). It auto-starts and binds `127.0.0.1:7779`.
 2. Register this server with your MCP client:
 
-Claude Code (`~/.claude.json` or project `.mcp.json`) / Cursor (`~/.cursor/mcp.json`):
+Claude Code:
+
+```bash
+claude mcp add vscode-debugger -- npx -y vscode-debug-mcp
+```
+
+Or the config file of Claude Code (`~/.claude.json` or project `.mcp.json`) / Cursor (`~/.cursor/mcp.json`):
 
 ```json
 {
