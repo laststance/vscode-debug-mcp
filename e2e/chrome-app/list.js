@@ -17,3 +17,10 @@ window.openSettings = () => {
   script.src = "/settings.js";
   document.body.append(script);
 };
+// Runs 30 webpack modules whose URL contains the name of settings.jsx, as a page.jsx in the Next.js
+// App Router has it in common with every module below "(app-pages-browser)".
+window.runModulesNamedLikeSettings = () => {
+  for (let index = 0; index < 30; index++) {
+    (0, eval)(`${index}\n//# sourceURL=webpack-internal:///(settings)/./part-${index}.js`);
+  }
+};

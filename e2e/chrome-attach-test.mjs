@@ -78,6 +78,26 @@ async function sendToTab(method, params) {
   socket.close();
 }
 
+/** Runs an expression in the page and counts how often the debugger pauses it. */
+async function countPauses(expression) {
+  const targets = await (await fetch(`${CHROME}/json/list`)).json();
+  const socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
+  await new Promise((resolve) => (socket.onopen = resolve));
+  let pauses = 0;
+  const evaluated = new Promise((resolve) => {
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.method === "Debugger.paused") pauses++;
+      if (message.id === 2) resolve();
+    };
+  });
+  socket.send(JSON.stringify({ id: 1, method: "Debugger.enable" }));
+  socket.send(JSON.stringify({ id: 2, method: "Runtime.evaluate", params: { expression } }));
+  await Promise.race([evaluated, sleep(10_000)]);
+  socket.close();
+  return pauses;
+}
+
 const openPage = (url) => sendToTab("Page.navigate", { url });
 const runInPage = (expression) => sendToTab("Runtime.evaluate", { expression });
 
@@ -171,6 +191,19 @@ async function main() {
   assert("Only the caller's breakpoints are listed", breakpoints.length === 2, breakpoints);
   await bridge("DELETE", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE });
   await bridge("POST", "/debug/continue");
+
+  console.log("\n── More breakpoints in the same file ──");
+  // js-debug matches by file name only while it has not seen the file, so load a page without it
+  await openPage(`${APP}/list`);
+  await sleep(500);
+  await bridge("POST", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE - 1 });
+  await sleep(300);
+  await bridge("POST", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE });
+  await sleep(500);
+  const pauses = await countPauses("runModulesNamedLikeSettings()");
+  assert("js-debug does not pause every module with a similar name", pauses <= 1, pauses);
+  await bridge("DELETE", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE - 1 });
+  await bridge("DELETE", "/breakpoint", { file: SETTINGS_FILE, line: SETTINGS_LINE });
 
   console.log("\n── Session expires: back to the login page ──");
   await openPage(`${LOGIN}/login`);
