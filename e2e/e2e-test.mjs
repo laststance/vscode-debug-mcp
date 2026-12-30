@@ -183,10 +183,10 @@ async function main() {
     });
     const { sessions } = await request("GET", "/state");
     const { id } = sessions.find((session) => session.name === name && session.parentId === null);
-    return (await request("GET", `/state?wait=stopped&timeoutMs=10000&sessionId=${id}`)).state === "stopped" && id;
+    return (await request("GET", `/sessions/${id}/state?wait=stopped&timeoutMs=10000`)).state === "stopped" && id;
   };
   const topLine = async (sessionId) =>
-    (await request("GET", `/debug/callstack?sessionId=${sessionId}`)).frames[0]?.line;
+    (await request("GET", `/sessions/${sessionId}/debug/callstack`)).frames[0]?.line;
   const server = await launchPaused("E2E server");
   const client = await launchPaused("E2E client");
   assert("Both sessions are paused", Boolean(server && client));
@@ -197,16 +197,16 @@ async function main() {
     sessions.filter((session) => session.state === "stopped").length === 2,
   );
 
-  await request("POST", "/debug/stepInto", { sessionId: server });
-  await request("GET", `/state?wait=stopped&sessionId=${server}`);
+  await request("POST", `/sessions/${server}/debug/stepInto`);
+  await request("GET", `/sessions/${server}/state?wait=stopped`);
   assert("The chosen session steps into main()", (await topLine(server)) === 13);
   assert("The other session stays on its line", (await topLine(client)) === 23);
 
-  await request("POST", "/debug/stop", { sessionId: client });
+  await request("POST", `/sessions/${client}/debug/stop`);
   await sleep(1000);
-  assert("The stopped session is gone", (await request("GET", `/state?sessionId=${client}`)).state === "inactive");
-  assert("The other session is still paused", (await request("GET", `/state?sessionId=${server}`)).state === "stopped");
-  await request("POST", "/debug/stop", { sessionId: server });
+  assert("The stopped session is gone", (await request("GET", `/sessions/${client}/state`)).state === "inactive");
+  assert("The other session is still paused", (await request("GET", `/sessions/${server}/state`)).state === "stopped");
+  await request("POST", `/sessions/${server}/debug/stop`);
 
   // Summary
   console.log(`\n══════════════════════════════════════`);

@@ -9,20 +9,21 @@ const SERVER_FILE = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
 /**
  * Starts the MCP server as an MCP client does, against a stand-in for the bridge.
- * `state` is what the bridge answers to `GET /state`; a test can change it on the connection.
- * `requests` collects what reaches the bridge, without the health and support checks.
+ * `requests` collects what the bridge carries out. One from before 0.3.0 answers 404 to paths for one session.
  */
-async function connect({ port, state }) {
-  const connection = { requests: [], state };
+async function connect({ port, isOldBridge = false }) {
+  const connection = { requests: [], isOldBridge };
   const { requests } = connection;
   const bridge = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
-    if (request.url !== "/health" && request.url !== "/state") {
-      requests.push(`${request.method} ${request.url}${body && ` ${body}`}`);
+    if (connection.isOldBridge && request.url.startsWith("/sessions/")) {
+      response.writeHead(404);
+      return response.end(JSON.stringify({ error: "Error: Unknown route" }));
     }
-    response.end(JSON.stringify(request.url === "/state" ? connection.state : {}));
+    if (request.url !== "/health") requests.push(`${request.method} ${request.url}${body && ` ${body}`}`);
+    response.end("{}");
   });
   await new Promise((resolve) => bridge.listen(port, "127.0.0.1", resolve));
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -44,7 +45,7 @@ async function connect({ port, state }) {
 describe("a bridge that knows sessionId gets it from every tool for one session", () => {
   let connection;
   before(async () => {
-    connection = await connect({ port: 17795, state: { state: "stopped", sessionId: "server", sessions: [] } });
+    connection = await connect({ port: 17795 });
   });
   after(() => connection.close());
 
@@ -71,19 +72,19 @@ describe("a bridge that knows sessionId gets it from every tool for one session"
 
     // Assert
     assert.deepEqual(requests, [
-      "GET /state?sessionId=server",
-      "GET /state?sessionId=server&wait=stopped&timeoutMs=300",
-      "GET /debug/callstack?sessionId=server",
-      "GET /debug/threads?sessionId=server",
-      'POST /debug/continue {"sessionId":"server"}',
-      'POST /debug/stepOver {"sessionId":"server"}',
-      'POST /debug/stepInto {"sessionId":"server"}',
-      'POST /debug/stepOut {"sessionId":"server"}',
-      'POST /debug/pause {"sessionId":"server"}',
-      'POST /debug/stop {"sessionId":"server"}',
-      'POST /debug/variables {"sessionId":"server"}',
-      'POST /debug/evaluate {"expression":"1","sessionId":"server"}',
-      'POST /debug/expand {"variablesReference":5,"sessionId":"server"}',
+      "GET /sessions/server/state",
+      "GET /sessions/server/state?wait=stopped&timeoutMs=300",
+      "GET /sessions/server/debug/callstack",
+      "GET /sessions/server/debug/threads",
+      "POST /sessions/server/debug/continue {}",
+      "POST /sessions/server/debug/stepOver {}",
+      "POST /sessions/server/debug/stepInto {}",
+      "POST /sessions/server/debug/stepOut {}",
+      "POST /sessions/server/debug/pause {}",
+      "POST /sessions/server/debug/stop {}",
+      "POST /sessions/server/debug/variables {}",
+      'POST /sessions/server/debug/evaluate {"expression":"1"}',
+      'POST /sessions/server/debug/expand {"variablesReference":5}',
     ]);
   });
 });
@@ -91,7 +92,7 @@ describe("a bridge that knows sessionId gets it from every tool for one session"
 describe("a bridge that is too old for sessionId", () => {
   let connection;
   before(async () => {
-    connection = await connect({ port: 17796, state: { state: "stopped", sessions: [] } });
+    connection = await connect({ port: 17796, isOldBridge: true });
   });
   after(() => connection.close());
 
@@ -112,12 +113,12 @@ describe("a bridge that is too old for sessionId", () => {
     // Arrange
     const { client, requests } = connection;
     const step = () => client.callTool({ name: "debug_step_over", arguments: { sessionId: "server" } });
-    connection.state = { state: "stopped", sessionId: "server", sessions: [] };
+    connection.isOldBridge = false;
     await step();
     requests.length = 0;
 
     // Act
-    connection.state = { state: "stopped", sessions: [] };
+    connection.isOldBridge = true;
     const result = await step();
 
     // Assert
