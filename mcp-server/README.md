@@ -43,8 +43,8 @@ If the bridge runs on a custom port, set `VSCODE_DEBUG_PORT` in the server's env
 | `set_breakpoint` | Set a breakpoint (optional condition / hit count / logpoint) |
 | `remove_breakpoint` | Remove breakpoints at a file:line |
 | `list_breakpoints` | List all breakpoints |
-| `launch_debug` | Start a debug session (inline config or launch.json name); answers once `timeout` passes |
-| `stop_debugging` | Stop the active debug session |
+| `launch_debug` | Start a debug session (inline config or launch.json name); answers when it starts or fails, or once `timeout` passes |
+| `stop_debugging` | Stop the debug session, or cancel a launch that still waits |
 | `debug_continue` | Continue execution |
 | `debug_step_over` | Step over next statement |
 | `debug_step_into` | Step into function call |

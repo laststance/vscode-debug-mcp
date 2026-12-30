@@ -1,5 +1,7 @@
 # Changelog
 
+Later extension releases are in [vscode-extension/CHANGELOG.md](vscode-extension/CHANGELOG.md).
+
 ## 0.1.1
 
 - Add the Debug MCP Bridge extension icon.

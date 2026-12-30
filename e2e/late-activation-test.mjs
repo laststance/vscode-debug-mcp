@@ -87,6 +87,8 @@ writeFileSync(
   join(profile, "user", "User", "settings.json"),
   JSON.stringify({
     "debugMcpBridge.port": BRIDGE_PORT,
+    // Together with --skip-welcome: no sign-in dialog in front of the editor
+    "chat.disableAIFeatures": true,
     "security.workspace.trust.enabled": false,
     "telemetry.telemetryLevel": "off",
     "update.mode": "none",
@@ -99,7 +101,7 @@ const { ELECTRON_RUN_AS_NODE: _unused, ...env } = process.env;
 console.log("\n🔬 E2E Test: the bridge activates during a debug session\n");
 const window = spawn(
   CODE,
-  [...profileArgs, `--extensionDevelopmentPath=${join(FOLDER, "driver")}`, "--new-window", "--wait", FOLDER],
+  [...profileArgs, `--extensionDevelopmentPath=${join(FOLDER, "driver")}`, "--skip-welcome", "--new-window", "--wait", FOLDER],
   { env: { ...env, LATE_ACTIVATION_DRIVER_PORT: String(DRIVER_PORT) }, stdio: "ignore" },
 );
 window.on("error", (error) => {
@@ -129,6 +131,8 @@ try {
   assertEqual("The state is stopped", (await bridge("GET", "/state")).state, "stopped");
 
   console.log("\n── Step over through the bridge ──");
+  // Remove it well before Continue, or the program can pause here again before the debugger knows
+  await bridge("DELETE", "/breakpoint", { file: APP_FILE, line: BREAKPOINT_LINE });
   assertEqual("The step succeeds", (await bridge("POST", "/debug/stepOver")).success, true);
   await waitFor("the step ends", async () => (await driver("readPausedLine")) === BREAKPOINT_LINE + 1);
   assertEqual("The state is still stopped", (await bridge("GET", "/state")).state, "stopped");
@@ -139,7 +143,6 @@ try {
   );
 
   console.log("\n── Continue and pause in the VS Code UI ──");
-  await bridge("DELETE", "/breakpoint", { file: APP_FILE, line: BREAKPOINT_LINE });
   await driver("runCommand", { command: "workbench.action.debug.continue" });
   await waitFor("the program runs", async () => (await driver("readPausedLine")) === null);
   assertEqual("The state is running after Continue", (await bridge("GET", "/state")).state, "running");

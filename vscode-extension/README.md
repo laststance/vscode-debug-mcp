@@ -16,7 +16,7 @@ Pair it with the [`vscode-debug-mcp`](https://www.npmjs.com/package/vscode-debug
 ## Quick start
 
 1. Install this extension — the bridge auto-starts when a window opens.
-2. Verify: `curl http://127.0.0.1:7779/health` → `{"status":"ok"}`
+2. Verify: `curl http://127.0.0.1:7779/health` → `{"status":"ok","version":"..."}`
 3. Point your agent at it:
 
 ```json
@@ -45,7 +45,7 @@ The status bar item shows whether the bridge listens. If it could not start, the
 
 - The server listens on `127.0.0.1` only; nothing is exposed externally. A request with an `Origin` header (every cross-origin POST from a web page) or a foreign `Host` gets `403`.
 - One window owns the port: with multiple VS Code windows open, the first to activate binds `7779`. Stop/start the bridge from the Command Palette in the window you want to control.
-- Start the bridge before launching a debug session — sessions created earlier are re-synced on a best-effort basis.
+- The bridge can start during a debug session: it reads the state of the focused session from the debugger. Select any other earlier session in the CALL STACK view to make it known.
 
 ## License
 
