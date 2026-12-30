@@ -184,7 +184,7 @@ The [Release workflow](.github/workflows/release.yml) publishes the same VSIX to
 2. Merge it and keep the title. The title starts the release.
 3. Approve the `release` environment on the run page. The workflow then publishes to both stores and creates the `vscode-debug-mcp-bridge@<version>` tag and GitHub Release.
 
-If a job fails, use **Re-run failed jobs**; a store that already has the version is skipped. To check the sign-in to both stores without publishing, run `gh workflow run release.yml --ref main`.
+If a job fails, use **Re-run failed jobs**; a store that already has the version is skipped.
 
 Both stores trust only `release.yml` in the `release` environment of this repository. Renaming either one stops publishing until the store settings match again.
 

@@ -2,17 +2,13 @@ name: Release
 on:
   push:
     branches: [main]
-  # Signs in to both stores with the version they already have, so it uploads nothing.
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   package:
     # Only a release commit publishes: a merged PR titled e.g. "chore(release): vscode-debug-mcp-bridge@0.2.2".
     # A merge commit carries the PR title in its body, so the title can be on any line.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      contains(github.event.head_commit.message, 'chore(release): vscode-debug-mcp-bridge@')
+    if: "contains(github.event.head_commit.message, 'chore(release): vscode-debug-mcp-bridge@')"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -38,24 +34,16 @@ jobs:
             exit 1
           fi
 
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            # Without this, a manual run could publish a version that has no release commit.
-            if [ "$tag_status" -eq 2 ]; then
-              echo "::error::A manual run only checks a released version, but vscode-debug-mcp-bridge@${version} has no tag."
-              exit 1
-            fi
-          else
-            if [ "$tag_status" -eq 0 ]; then
-              echo "::error::vscode-debug-mcp-bridge@${version} is already released."
-              exit 1
-            fi
-            title="$(grep -m 1 '^chore(release): vscode-debug-mcp-bridge@' <<<"$COMMIT_MESSAGE" || true)"
-            # A squash merge appends the PR number to the title.
-            requested="$(sed -E 's/^chore\(release\): vscode-debug-mcp-bridge@//; s/ \(#[0-9]+\)$//' <<<"$title")"
-            if [ "$requested" != "$version" ]; then
-              echo "::error::The release commit names '${requested}', but vscode-extension/package.json is ${version}."
-              exit 1
-            fi
+          if [ "$tag_status" -eq 0 ]; then
+            echo "::error::vscode-debug-mcp-bridge@${version} is already released."
+            exit 1
+          fi
+          title="$(grep -m 1 '^chore(release): vscode-debug-mcp-bridge@' <<<"$COMMIT_MESSAGE" || true)"
+          # A squash merge appends the PR number to the title.
+          requested="$(sed -E 's/^chore\(release\): vscode-debug-mcp-bridge@//; s/ \(#[0-9]+\)$//' <<<"$title")"
+          if [ "$requested" != "$version" ]; then
+            echo "::error::The release commit names '${requested}', but vscode-extension/package.json is ${version}."
+            exit 1
           fi
           echo "version=${version}" >>"$GITHUB_OUTPUT"
       # The commit time makes a rerun build the same bytes, so both stores and the GitHub Release always match.
@@ -123,8 +111,6 @@ jobs:
         run: pnpm --filter vscode-debug-mcp-bridge exec ovsx publish --trusted-publishing --skip-duplicate --packagePath "$VSIX"
 
   github-release:
-    # A manual run has nothing new to release.
-    if: github.event_name == 'push'
     needs: [package, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
