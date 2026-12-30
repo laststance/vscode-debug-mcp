@@ -318,8 +318,7 @@ export class DebugController {
    * When nothing is paused we follow a running session, never a js-debug parent
    * that has no threads of its own.
    *
-   * @param sessionId - Session the caller chose. A parent also covers its children,
-   *   because js-debug replaces a page's child on navigation and the parent stays.
+   * @param sessionId - Session the caller chose. {@link isChosen} says which sessions it covers.
    * @returns
    * - the session and thread to talk to
    * - an `error` that says why there is none
@@ -867,10 +866,10 @@ export class DebugController {
   }
 
   /**
-   * Stops one launch: the one that still waits, else the paused session, else the followed one.
-   * A waiting launch comes first, because its answer tells the caller to cancel it this way.
+   * Stops one launched session with everything below it: that of the newest launch that still waits,
+   * else the paused one, else the followed one. Cancelling a launch cancels all sessions it waits for.
    *
-   * @param sessionId - Stop the launch this session belongs to instead.
+   * @param sessionId - Stop the launched session this one belongs to instead.
    */
   async stopDebugging(sessionId?: string): Promise<{ success: boolean; error?: string }> {
     if (sessionId !== undefined) {
@@ -887,8 +886,11 @@ export class DebugController {
     if (pendingLaunch) return this.cancelLaunch(pendingLaunch);
 
     const unanswered = await this.refreshEarlierSessions();
-    // It could be the paused one, which this stop would mean
-    for (const id of unanswered) return { success: false, error: describeSilentSession(this.sessions.get(id)) };
+    // A silent one could be paused, and this stop would then mean it
+    const [silentId] = unanswered;
+    if (silentId !== undefined) {
+      return { success: false, error: describeSilentSession(this.sessions.get(silentId)) };
+    }
     const pausedId = this.resolvePausedSessionId();
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
     const root = pausedSession ? this.liveRootOf(pausedSession) : this.resolveFollowedRoot();
@@ -1232,7 +1234,7 @@ function isWithin(session: vscode.DebugSession, ancestorId: string): boolean {
 function describeUnknownSession(sessionId: string): string {
   return (
     `No debug session with id "${sessionId}". It may have ended, and a page that navigates gets a new session. ` +
-    "GET /state lists the live ones in sessions; the id of a parent stays valid"
+    "GET /state lists the live ones in sessions; the id of the launched one (parentId null) stays valid"
   );
 }
 

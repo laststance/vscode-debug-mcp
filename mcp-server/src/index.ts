@@ -158,7 +158,7 @@ server.tool(
 
 server.tool(
   "stop_debugging",
-  "Stop the debug session, or cancel a launch that still waits. With sessionId, stop the whole launch that session belongs to.",
+  "Stop the debug session, or cancel a launch that still waits. With sessionId, stop the launched session it belongs to, with everything below it. If a launch or a compound still waits for that session, all of it is cancelled.",
   sessionIdInput,
   async ({ sessionId }) => {
     await ensureConnected();
