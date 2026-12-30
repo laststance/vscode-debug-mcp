@@ -20,7 +20,7 @@ export const PAGE_URL_TIMEOUT_MS = 1_000;
 export const THREAD_STATE_TIMEOUT_MS = 1_000;
 
 /** How often `GET /state?wait=stopped` asks sessions that send us no events whether they paused. */
-export const UNTRACKED_SESSION_POLL_MS = 250;
+export const EARLIER_SESSION_POLL_MS = 250;
 
 /** Longest variable value returned unless the caller asks for full values. */
 export const MAX_VARIABLE_VALUE_LENGTH = 200;
