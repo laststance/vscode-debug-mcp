@@ -20,7 +20,7 @@ const client = new VSCodeClient(port);
 
 const server = new McpServer({
   name: "vscode-debugger",
-  version: "0.2.0",
+  version: "0.3.0",
 });
 
 // ─── Connection check helper ─────────────────────────────────────────
