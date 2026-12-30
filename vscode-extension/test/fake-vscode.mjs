@@ -10,6 +10,9 @@ export const fakeVscode = {
   compounds: [],
 };
 
+/** Launches that {@link holdLaunches} keeps waiting, oldest first. */
+let heldLaunches = [];
+
 const listeners = { start: [], terminate: [], active: [] };
 let trackerFactory;
 const subscribe = (name) => (listener) => {
@@ -30,6 +33,9 @@ globalThis.fakeVscodeModule = {
     startDebugging: (...args) => fakeVscode.startDebugging(...args),
     stopDebugging: async (session) => {
       fakeVscode.stoppedSessions.push(session?.id ?? "everything");
+      for (const launch of heldLaunches) {
+        if (!session || launch.root === session) launch.settle(false);
+      }
     },
   },
   workspace: {
@@ -67,17 +73,36 @@ export function createController({ activeSession } = {}) {
   fakeVscode.startDebugging = async () => true;
   fakeVscode.stoppedSessions = [];
   fakeVscode.compounds = [];
+  heldLaunches = [];
   const controller = new DebugController();
   controller.activate({ subscriptions: [] });
   return controller;
 }
 
 /**
+ * Makes every launch wait, as a Chrome attach without a page or a preLaunchTask does. VS Code settles
+ * such a launch when it stops the launch's root session, or everything.
+ *
+ * @param createRoot - Called with the config of each launch. Returns its root session, if it gets one at once.
+ * @returns The launches, oldest first. A test can set `root` later.
+ */
+export function holdLaunches(createRoot = () => undefined) {
+  fakeVscode.startDebugging = (_folder, config) =>
+    new Promise((settle) => {
+      const launch = { settle };
+      heldLaunches.push(launch);
+      launch.root = createRoot(config);
+    });
+  return heldLaunches;
+}
+
+/**
  * Starts a debug session the way VS Code does: tracker first, then the start event.
+ * The event stays out with `isWaiting`, because VS Code sends it only once the launch is through.
  * `answers` maps a DAP command to its response, or to a function of the arguments.
  * `emit` sends a message from the adapter, `receive` one from VS Code to the adapter.
  */
-export function startSession({ id, name = id, type, parentSession, configuration = {}, answers = {} }) {
+export function startSession({ id, name = id, type, parentSession, configuration = {}, answers = {}, isWaiting = false }) {
   const session = {
     id,
     name,
@@ -92,7 +117,7 @@ export function startSession({ id, name = id, type, parentSession, configuration
     },
   };
   const tracker = trackerFactory.createDebugAdapterTracker(session);
-  for (const listener of listeners.start) listener(session);
+  if (!isWaiting) for (const listener of listeners.start) listener(session);
   return {
     session,
     emit: (message) => tracker.onDidSendMessage(message),

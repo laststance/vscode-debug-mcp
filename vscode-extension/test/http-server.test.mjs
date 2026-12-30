@@ -226,9 +226,13 @@ describe("sessionId reaches every operation that talks to one session", () => {
     const inBody = await post("/debug/stop", { sessionId: "server" });
     const nullInBody = await post("/debug/stop", { sessionId: null });
     const inQuery = await fetch(`${base}/state?sessionId=server`);
+    const afterQuestionMark = await fetch(`${base}/state?note=why?&sessionId=server`);
 
     // Assert
-    assert.deepEqual([inBody.status, nullInBody.status, inQuery.status], [400, 400, 400]);
+    assert.deepEqual(
+      [inBody.status, nullInBody.status, inQuery.status, afterQuestionMark.status],
+      [400, 400, 400, 400],
+    );
     assert.match((await inBody.json()).error, /\/sessions\/<id>\/debug\/stop/);
     assert.deepEqual(calls, []);
   });

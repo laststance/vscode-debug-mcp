@@ -6,6 +6,7 @@ import {
   endSession,
   fakeVscode,
   focusSession,
+  holdLaunches,
   startPage,
   startSession,
 } from "./fake-vscode.mjs";
@@ -13,8 +14,9 @@ import {
 const APP_FILTER = "https://app.example/*";
 
 /** Starts the js-debug root session of a Chrome attach. */
-function startChromeAttach() {
+function startChromeAttach({ isWaiting = false } = {}) {
   return startSession({
+    isWaiting,
     id: "root",
     name: "attach",
     type: "pwa-chrome",
@@ -196,10 +198,7 @@ describe("a waiting launch next to a running session", () => {
     const controller = createController();
     const server = startSession({ id: "server", name: "server", type: "pwa-node" }).session;
     focusSession(server);
-    fakeVscode.startDebugging = () => {
-      startChromeAttach();
-      return new Promise(() => {});
-    };
+    holdLaunches(() => startChromeAttach({ isWaiting: true }));
     await controller.launchDebug({ type: "chrome", request: "attach", name: "attach", timeout: 10 });
     return controller;
   }
@@ -234,7 +233,7 @@ describe("a launch that never gets a session", () => {
     // Arrange
     context.mock.timers.enable({ apis: ["setTimeout"] });
     const controller = createController();
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    holdLaunches();
     const launching = controller.launchDebug({ type: "unknown", request: "launch", name: "x" });
     context.mock.timers.tick(30_000);
 
@@ -256,7 +255,7 @@ describe("a launch that never gets a session", () => {
     // Arrange
     const controller = createController();
     startSession({ id: "server", name: "server", type: "pwa-node" });
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    holdLaunches();
     await controller.launchDebug({ type: "node", request: "launch", name: "x", timeout: 10 });
 
     // Act
@@ -275,10 +274,7 @@ describe("launch answers in bounded time and says why it failed", () => {
   test("a launch without a matching page returns the reason and stays pending", async () => {
     // Arrange
     const controller = createController();
-    fakeVscode.startDebugging = () => {
-      startChromeAttach();
-      return new Promise(() => {});
-    };
+    holdLaunches(() => startChromeAttach({ isWaiting: true }));
 
     // Act
     const result = await controller.launchDebug(config);
@@ -292,16 +288,16 @@ describe("launch answers in bounded time and says why it failed", () => {
   test("a refused connection is reported while VS Code still shows its error dialog", async () => {
     // Arrange
     const controller = createController();
-    fakeVscode.startDebugging = () => {
-      const { emit } = startSession({ id: "root", name: "attach", type: "pwa-chrome" });
+    holdLaunches(() => {
+      const { session, emit } = startSession({ id: "root", name: "attach", type: "pwa-chrome", isWaiting: true });
       emit({
         type: "response",
         command: "attach",
         success: false,
         body: { error: { format: "Cannot connect to the target at localhost:9222" } },
       });
-      return new Promise(() => {});
-    };
+      return session;
+    });
 
     // Act
     const result = await controller.launchDebug(config);
@@ -316,16 +312,16 @@ describe("launch answers in bounded time and says why it failed", () => {
   test("placeholders in the adapter's error are filled in", async () => {
     // Arrange
     const controller = createController();
-    fakeVscode.startDebugging = () => {
-      const { emit } = startSession({ id: "root", name: "attach", type: "pwa-node" });
+    holdLaunches(() => {
+      const { session, emit } = startSession({ id: "root", name: "attach", type: "pwa-node", isWaiting: true });
       emit({
         type: "response",
         command: "launch",
         success: false,
         body: { error: { format: "'{path}' does not exist", variables: { path: "/app.js" } } },
       });
-      return new Promise(() => {});
-    };
+      return session;
+    });
 
     // Act
     const result = await controller.launchDebug(config);
@@ -340,7 +336,7 @@ describe("launch answers in bounded time and says why it failed", () => {
     let finishServer;
     fakeVscode.startDebugging = (_folder, launchedConfig) => {
       if (launchedConfig.name === "server") return new Promise((resolve) => (finishServer = resolve));
-      const { emit } = startSession({ id: "root", type: "pwa-chrome", configuration: { name: "attach" } });
+      const { emit } = startSession({ id: "root", name: "attach", type: "pwa-chrome", isWaiting: true });
       emit({ type: "response", command: "attach", success: false, message: "Cannot connect" });
       return new Promise(() => {});
     };
@@ -363,7 +359,7 @@ describe("launch answers in bounded time and says why it failed", () => {
       // Arrange
       context.mock.timers.enable({ apis: ["setTimeout"] });
       const controller = createController();
-      fakeVscode.startDebugging = () => new Promise(() => {});
+      holdLaunches();
       let answer;
       const launching = controller
         .launchDebug({ request: "launch", name: "x", ...launchedConfig })
@@ -755,8 +751,49 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.equal(stop.success, false);
-    assert.match(stop.error, /does not say whether "earlier" is still paused/);
+    assert.match(stop.error, /debugger of "earlier" does not say whether it is paused/);
     assert.deepEqual(fakeVscode.stoppedSessions, []);
+  });
+
+  test("an earlier session that restarts is no longer recorded as paused", async () => {
+    // Arrange
+    const earlier = createEarlierSession({ id: "earlier", pausedThreads: [1] });
+    const controller = createController({ activeSession: earlier.session });
+    assert.equal((await controller.getState()).state, "stopped");
+
+    // Act
+    startSession({ id: "earlier", type: "node" });
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.state, "running");
+  });
+
+  test("an old answer does not bring back the pause of a thread that is gone", async () => {
+    // Arrange
+    let threads = [{ id: 1 }];
+    let answerLate;
+    const earlier = createEarlierSession({
+      id: "earlier",
+      answers: {
+        threads: () => ({ threads }),
+        stackTrace: ({ threadId }) =>
+          threadId === 1
+            ? new Promise((resolve) => (answerLate = () => resolve({ stackFrames: [{ id: 1 }] })))
+            : Promise.reject(new Error("Thread is not paused")),
+      },
+    });
+    const controller = createController({ activeSession: earlier.session });
+    const first = controller.getState();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Act
+    threads = [{ id: 2 }];
+    await controller.getState();
+    answerLate();
+
+    // Assert
+    assert.equal((await first).state, "running");
   });
 
   test("a new child makes its earlier parent known", async () => {
@@ -776,9 +813,10 @@ describe("a session that ran before the extension activated keeps a correct stat
   test("cancelling a launch leaves a program that the user started meanwhile", async () => {
     // Arrange
     const controller = createController();
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    holdLaunches();
     void controller.launchDebug({ type: "node", request: "launch", name: "app", timeout: 1 });
     startSession({ id: "mine", name: "my script", type: "node" });
+    startSession({ id: "same-name", name: "app", type: "node" });
 
     // Act
     const stop = await controller.stopDebugging();
@@ -788,23 +826,25 @@ describe("a session that ran before the extension activated keeps a correct stat
     assert.deepEqual(fakeVscode.stoppedSessions, []);
   });
 
-  test("a compound can be cancelled while another launch waits too", async (context) => {
+  test("cancelling a compound stops every session it waits for, and nothing else", async (context) => {
     // Arrange
     // The time limit of a launch by name would keep the test process alive for 30 seconds
     context.mock.timers.enable({ apis: ["setTimeout"] });
     const controller = createController();
-    fakeVscode.compounds = [{ name: "Full stack" }];
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    fakeVscode.compounds = [{ name: "Full stack", configurations: ["Server", { name: "Client", folder: "web" }] }];
+    holdLaunches();
     void controller.launchDebug({ type: "node", request: "launch", name: "worker", timeout: 1 });
     void controller.launchDebug("Full stack");
-    startSession({ id: "server", name: "Server", type: "node" });
+    startSession({ id: "server", name: "Server", type: "node", isWaiting: true });
+    startSession({ id: "client", name: "Client", type: "pwa-chrome", isWaiting: true });
+    startSession({ id: "mine", name: "my script", type: "node" });
 
     // Act
     const stop = await controller.stopDebugging();
 
     // Assert
     assert.deepEqual(stop, { success: true });
-    assert.deepEqual(fakeVscode.stoppedSessions, ["server"]);
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server", "client"]);
   });
 
   test("cancelling a launch leaves an earlier program that the user focused meanwhile", async () => {
@@ -812,7 +852,7 @@ describe("a session that ran before the extension activated keeps a correct stat
     const controller = createController();
     const parent = createEarlierSession({ id: "parent", threadIds: [] });
     const child = createEarlierSession({ id: "child", parentSession: parent.session });
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    holdLaunches();
     void controller.launchDebug({ type: "node", request: "launch", name: "app", timeout: 1 });
 
     // Act
@@ -1231,64 +1271,68 @@ describe("sessionId chooses between sessions that are paused at the same time", 
     assert.deepEqual(fakeVscode.stoppedSessions, ["server"]);
   });
 
-  test("stopping one of two launches with the same name keeps the other one cancellable", async () => {
-    // Arrange
-    const controller = createController();
-    const finishLaunch = [];
-    fakeVscode.startDebugging = () => new Promise((resolve) => finishLaunch.push(resolve));
-    const launchApp = () =>
-      controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
-    void launchApp();
-    void launchApp();
-    const startRoot = (id) =>
-      startSession({ id, type: "pwa-chrome", configuration: { name: "app", urlFilter: APP_FILTER } });
-    const first = startRoot("first");
-    startRoot("second");
-    const other = startSession({ id: "other", type: "node", configuration: { name: "other" } });
-    other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+  describe("two launches with the same name", () => {
+    /** Starts both launches. Their root sessions arrive in the given order; VS Code knows which launch each belongs to. */
+    function launchTwice(rootIds) {
+      const controller = createController();
+      const launches = holdLaunches();
+      for (let count = 0; count < 2; count++) {
+        void controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
+      }
+      for (const id of rootIds) {
+        const { session } = startSession({
+          id,
+          name: "app",
+          type: "pwa-chrome",
+          configuration: { urlFilter: APP_FILTER },
+          isWaiting: true,
+        });
+        launches[id === "older" ? 0 : 1].root = session;
+      }
+      const other = startSession({ id: "other", type: "node" });
+      other.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+      /** Stops a session and reports its end, as VS Code does. */
+      const stop = async (sessionId) => {
+        const before = fakeVscode.stoppedSessions.length;
+        const result = await controller.stopDebugging(sessionId);
+        for (const id of fakeVscode.stoppedSessions.slice(before)) endSession({ id });
+        await new Promise((resolve) => setImmediate(resolve));
+        return result;
+      };
+      return { controller, stop };
+    }
 
-    // Act
-    await controller.stopDebugging("first");
-    endSession(first.session);
-    finishLaunch[0](false);
-    await new Promise((resolve) => setImmediate(resolve));
-    await controller.stopDebugging();
+    for (const rootIds of [["older", "newer"], ["newer", "older"]]) {
+      test(`stopping one keeps the other one cancellable (${rootIds.join(" session first, then ")})`, async () => {
+        // Arrange
+        const { stop } = launchTwice(rootIds);
 
-    // Assert
-    assert.deepEqual(fakeVscode.stoppedSessions, ["first", "second"]);
-  });
+        // Act
+        await stop("older");
+        await stop();
 
-  test("stopping the newer of two launches with the same name leaves the older one waiting", async () => {
-    // Arrange
-    const controller = createController();
-    const finishLaunch = [];
-    fakeVscode.startDebugging = () => new Promise((resolve) => finishLaunch.push(resolve));
-    const launchApp = () =>
-      controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
-    const startRoot = (id) =>
-      startSession({ id, type: "pwa-chrome", configuration: { name: "app", urlFilter: APP_FILTER } }).session;
-    void launchApp();
-    const older = startRoot("older");
-    void launchApp();
-    const newer = startRoot("newer");
+        // Assert
+        assert.deepEqual(fakeVscode.stoppedSessions, ["older", "newer"]);
+      });
 
-    // Act
-    await controller.stopDebugging("newer");
-    endSession(newer);
-    finishLaunch[1](false);
-    await new Promise((resolve) => setImmediate(resolve));
-    await controller.stopDebugging();
+      test(`cancelling twice stops both, and no other program (${rootIds.join(" session first, then ")})`, async () => {
+        // Arrange
+        const { stop } = launchTwice(rootIds);
 
-    // Assert
-    assert.deepEqual(fakeVscode.stoppedSessions, ["newer", older.id]);
-    endSession(older);
-    assert.equal((await controller.getState()).state, "inactive");
+        // Act
+        await stop();
+        await stop();
+
+        // Assert
+        assert.deepEqual([...fakeVscode.stoppedSessions].sort(), ["newer", "older"]);
+      });
+    }
   });
 
   test("stop with an id leaves a launch that still waits", async () => {
     // Arrange
     const { controller } = startServerAndClient();
-    fakeVscode.startDebugging = () => new Promise(() => {});
+    holdLaunches();
     void controller.launchDebug({ type: "chrome", request: "attach", name: "waiting", timeout: 1 });
 
     // Act
@@ -1301,20 +1345,12 @@ describe("sessionId chooses between sessions that are paused at the same time", 
   test("stop with the id of a launch that still waits for its page cancels it", async () => {
     // Arrange
     const controller = createController();
-    let finishLaunch;
-    fakeVscode.startDebugging = () => new Promise((resolve) => (finishLaunch = resolve));
-    void controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "app", timeout: 1 });
-    const { session: root } = startSession({
-      id: "root",
-      type: "pwa-chrome",
-      configuration: { name: "app", urlFilter: APP_FILTER },
-    });
+    holdLaunches(() => startChromeAttach({ isWaiting: true }));
+    void controller.launchDebug({ type: "pwa-chrome", request: "attach", name: "attach", timeout: 1 });
 
     // Act
     const stop = await controller.stopDebugging("root");
-    endSession(root);
-    finishLaunch(false);
-    await new Promise((resolve) => setImmediate(resolve));
+    endSession({ id: "root" });
     const state = await controller.getState();
 
     // Assert
