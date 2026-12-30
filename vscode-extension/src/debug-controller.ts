@@ -1,4 +1,4 @@
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as vscode from "vscode";
 import {
@@ -71,12 +71,24 @@ export interface DebugStateReport {
   /** `waiting`: a launch has no session yet, or a browser session has no page that fits. `reason` says why. */
   state: "inactive" | "waiting" | "running" | "stopped";
   threadId: number | null;
+  sessionId: string | null;
   /** Label js-debug gave the followed session. It can lag behind the page, so trust `url`. */
   sessionName: string | null;
   /** URL the followed page shows now. Null for sessions that are not browser pages. */
   url: string | null;
   reason?: string;
-  sessions: Array<{ id: string; name: string; url: string | null }>;
+  sessions: SessionReport[];
+}
+
+/** One live session in {@link DebugStateReport}. Its `id` is what callers pass as `sessionId`. */
+interface SessionReport {
+  id: string;
+  name: string;
+  /** Null for a session the user or an agent launched. js-debug runs the program in children of it. */
+  parentId: string | null;
+  state: "running" | "stopped";
+  threadId: number | null;
+  url: string | null;
 }
 
 /**
@@ -123,7 +135,7 @@ export class DebugController {
   /** Launches VS Code has not finished yet, oldest first. */
   private pendingLaunches = new Set<PendingLaunch>();
 
-  /** Emits `waitOver` when a session pauses or the last one ends, and `launchFailed` when an adapter refuses to start. */
+  /** Emits `sessionChange` when a session pauses or ends, and `launchFailed` when an adapter refuses to start. */
   private events = new EventEmitter().setMaxListeners(0);
 
   private disposables: vscode.Disposable[] = [];
@@ -214,14 +226,13 @@ export class DebugController {
     this.lastPausedThreads.delete(sessionId);
     this.pageUrls.delete(sessionId);
     if (this.activeSessionId === sessionId) this.activeSessionId = null;
-    // Nothing is left that could pause
-    if (didExist && this.sessions.size === 0) this.events.emit("waitOver");
+    if (didExist) this.events.emit("sessionChange");
   }
 
   /** Records a pause and wakes up callers of {@link waitForStopped}. */
   private markStopped(sessionId: string, threadId: number): void {
     this.stoppedThreads.set(sessionId, threadId);
-    this.events.emit("waitOver");
+    this.events.emit("sessionChange");
   }
 
   /**
@@ -232,20 +243,22 @@ export class DebugController {
    * When nothing is paused we follow a running session, never a js-debug parent
    * that has no threads of its own.
    *
+   * @param sessionId - Session the caller chose. A parent also covers its children,
+   *   because js-debug replaces a page's child on navigation and the parent stays.
    * @returns
    * - the session and thread to talk to
    * - an `error` that says why there is none
    */
-  private async resolveTarget(): Promise<DebugTarget | { error: string }> {
+  private async resolveTarget(sessionId?: string): Promise<DebugTarget | { error: string }> {
     await this.refreshUntrackedSessions();
     // A paused session wins whatever its URL is, so save the round trip
-    if (this.resolvePausedSessionId() == null) await this.refreshPageUrls();
-    return this.pickTarget();
+    if (this.resolvePausedSessionId(sessionId) == null) await this.refreshPageUrls();
+    return this.pickTarget(sessionId);
   }
 
   /** Same as {@link resolveTarget}, for callers that have just called {@link refreshPageUrls}. */
-  private pickTarget(): DebugTarget | { error: string } {
-    const pausedId = this.resolvePausedSessionId();
+  private pickTarget(sessionId?: string): DebugTarget | { error: string } {
+    const pausedId = this.resolvePausedSessionId(sessionId);
     const pausedSession = pausedId != null ? this.sessions.get(pausedId) : undefined;
     if (pausedSession) {
       return {
@@ -254,25 +267,38 @@ export class DebugController {
       };
     }
 
+    if (sessionId !== undefined) {
+      const chosen = this.sessions.get(sessionId);
+      return chosen ? this.pickRunning(chosen) : { error: describeUnknownSession(sessionId) };
+    }
+
     const pendingLaunch = this.resolvePendingLaunch();
     const root = pendingLaunch
       ? this.findLaunchedRoot(pendingLaunch)
       : this.resolveFollowedRoot();
     if (!root) return { error: pendingLaunch ? NO_SESSION_YET : "No active debug session" };
-    // Only a browser root can be alive without a session worth talking to
-    if (isBrowserSession(root)) return this.pickPage(root);
-    return { session: this.pickRunningSession(root), threadId: null };
+    return this.pickRunning(root);
   }
 
-  /** Id of the paused session, preferring the one the user focused in the CALL STACK view. */
-  private resolvePausedSessionId(): string | null {
-    if (this.activeSessionId != null && this.stoppedThreads.has(this.activeSessionId)) {
-      return this.activeSessionId;
-    }
-    for (const sessionId of this.stoppedThreads.keys()) {
-      if (this.sessions.has(sessionId)) return sessionId;
-    }
-    return null;
+  /** What to talk to while nothing is paused: the session itself, or for a root the session below it that runs the program. */
+  private pickRunning(session: vscode.DebugSession): DebugTarget | { error: string } {
+    if (session.parentSession) return { session, threadId: null };
+    // Only a browser root can be alive without a session worth talking to
+    if (isBrowserSession(session)) return this.pickPage(session);
+    return { session: this.pickRunningSession(session), threadId: null };
+  }
+
+  /**
+   * Id of the paused session, preferring the one the user focused in the CALL STACK view.
+   *
+   * @param withinId - Look only at this session and the ones below it.
+   */
+  private resolvePausedSessionId(withinId?: string): string | null {
+    const pausedIds = [...this.stoppedThreads.keys()].filter((id) => {
+      const session = this.sessions.get(id);
+      return session && (withinId === undefined || isWithin(session, withinId));
+    });
+    return pausedIds.find((id) => id === this.activeSessionId) ?? pausedIds[0] ?? null;
   }
 
   /** Launch the caller most likely asks about: the newest one that is not finished. */
@@ -417,7 +443,7 @@ export class DebugController {
     this.markStopped(session.id, pausedThread);
   }
 
-  /** Keeps reading the state of untracked sessions while {@link waitForStopped} waits for a pause. */
+  /** Keeps reading the state of untracked sessions until {@link waitForStopped} aborts the signal. */
   private async pollUntrackedSessions(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       await this.refreshUntrackedSessions();
@@ -429,31 +455,44 @@ export class DebugController {
   /**
    * Reports what the debugger does now and which page or session it follows.
    * `GET /state` calls it.
+   *
+   * @param sessionId - Report on this session instead of the one the bridge would follow.
    */
-  async getState(): Promise<DebugStateReport> {
+  async getState(sessionId?: string): Promise<DebugStateReport> {
     await Promise.all([this.refreshUntrackedSessions(), this.refreshPageUrls()]);
-    const target = this.pickTarget();
-    const sessions = [...this.sessions.values()].map((session) => ({
-      id: session.id,
-      name: session.name,
-      url: this.pageUrls.get(session.id) ?? null,
-    }));
+    const target = this.pickTarget(sessionId);
+    const sessions = [...this.sessions.values()].map((session): SessionReport => {
+      const threadId = this.stoppedThreads.get(session.id) ?? null;
+      return {
+        id: session.id,
+        name: session.name,
+        parentId: session.parentSession?.id ?? null,
+        state: threadId === null ? "running" : "stopped",
+        threadId,
+        url: this.pageUrls.get(session.id) ?? null,
+      };
+    });
 
     if ("error" in target) {
-      const isWaiting = sessions.length > 0 || this.pendingLaunches.size > 0;
+      const isWaiting =
+        sessionId === undefined
+          ? sessions.length > 0 || this.pendingLaunches.size > 0
+          : this.sessions.has(sessionId);
       return {
         state: isWaiting ? "waiting" : "inactive",
         threadId: null,
+        sessionId: null,
         sessionName: null,
         url: null,
-        // "inactive" already says all there is to say
-        ...(isWaiting && { reason: target.error }),
+        // Without a chosen session, "inactive" already says all there is to say
+        ...((isWaiting || sessionId !== undefined) && { reason: target.error }),
         sessions,
       };
     }
     return {
       state: target.threadId != null ? "stopped" : "running",
       threadId: target.threadId,
+      sessionId: target.session.id,
       sessionName: target.session.name,
       url: this.pageUrls.get(target.session.id) ?? null,
       sessions,
@@ -465,22 +504,27 @@ export class DebugController {
    * `GET /state?wait=stopped` calls it.
    *
    * @param timeoutMs - Longest time to wait.
-   * @returns The state at the first pause, when the last session ends, or at the time limit.
+   * @param sessionId - Wait for this session only.
+   * @returns The state at the first pause, when the chosen or the last session ends, or at the time limit.
    */
-  async waitForStopped(timeoutMs: number): Promise<DebugStateReport> {
+  async waitForStopped(timeoutMs: number, sessionId?: string): Promise<DebugStateReport> {
     const waiting = new AbortController();
     const timer = setTimeout(() => waiting.abort(), timeoutMs);
-    // Listen before the first await, or we miss a session that ends meanwhile.
-    // `once` rejects at the time limit; the caller then gets the state as it is
-    const waitOver = once(this.events, "waitOver", { signal: waiting.signal }).catch(() => undefined);
+    const isPausedOrGone = () =>
+      this.resolvePausedSessionId(sessionId) != null ||
+      (sessionId !== undefined && !this.sessions.has(sessionId));
+    const onSessionChange = () => {
+      // Without sessions, nothing is left that could pause
+      if (isPausedOrGone() || this.sessions.size === 0) waiting.abort();
+    };
+    // Listen before the first await, or we miss a session that ends meanwhile
+    this.events.on("sessionChange", onSessionChange);
     await this.refreshUntrackedSessions();
-    if (this.resolvePausedSessionId() == null) {
-      void this.pollUntrackedSessions(waiting.signal);
-      await waitOver;
-    }
+    if (isPausedOrGone()) waiting.abort();
+    await this.pollUntrackedSessions(waiting.signal);
+    this.events.off("sessionChange", onSessionChange);
     clearTimeout(timer);
-    waiting.abort();
-    return this.getState();
+    return this.getState(sessionId);
   }
 
   /**
@@ -631,8 +675,17 @@ export class DebugController {
   /**
    * Stops one debug session: the launch that still waits, else the paused session, else the followed one.
    * A waiting launch comes first, because its answer tells the caller to cancel it this way.
+   *
+   * @param sessionId - Stop the launch this session belongs to instead.
    */
-  async stopDebugging(): Promise<{ success: boolean; error?: string }> {
+  async stopDebugging(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    if (sessionId !== undefined) {
+      const chosen = this.sessions.get(sessionId);
+      if (!chosen) return { success: false, error: describeUnknownSession(sessionId) };
+      await vscode.debug.stopDebugging(rootOf(chosen));
+      return { success: true };
+    }
+
     const pendingLaunch = this.resolvePendingLaunch();
     if (pendingLaunch) return this.cancelLaunch(pendingLaunch);
 
@@ -667,36 +720,36 @@ export class DebugController {
   /**
    * Sends a continue request to resume execution.
    */
-  async continue_(): Promise<{ success: boolean; error?: string }> {
-    return this.resume("continue");
+  async continue_(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    return this.resume("continue", sessionId);
   }
 
   /**
    * Steps over the next statement in the current function.
    */
-  async stepOver(): Promise<{ success: boolean; error?: string }> {
-    return this.resume("next");
+  async stepOver(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    return this.resume("next", sessionId);
   }
 
   /**
    * Steps into the next function call.
    */
-  async stepInto(): Promise<{ success: boolean; error?: string }> {
-    return this.resume("stepIn");
+  async stepInto(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    return this.resume("stepIn", sessionId);
   }
 
   /**
    * Steps out of the current function.
    */
-  async stepOut(): Promise<{ success: boolean; error?: string }> {
-    return this.resume("stepOut");
+  async stepOut(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    return this.resume("stepOut", sessionId);
   }
 
   /**
    * Pauses execution at the current point.
    */
-  async pause(): Promise<{ success: boolean; error?: string }> {
-    const target = await this.resolveTarget();
+  async pause(sessionId?: string): Promise<{ success: boolean; error?: string }> {
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { success: false, error: target.error };
     }
@@ -711,7 +764,7 @@ export class DebugController {
   /**
    * Returns the current call stack (list of stack frames) for the stopped thread.
    */
-  async getCallStack(): Promise<{
+  async getCallStack(sessionId?: string): Promise<{
     frames: Array<{
       id: number;
       name: string;
@@ -721,7 +774,7 @@ export class DebugController {
     }>;
     error?: string;
   }> {
-    const target = await this.resolveTarget();
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { frames: [], error: target.error };
     }
@@ -759,12 +812,13 @@ export class DebugController {
     frameId?: number,
     scopeName?: string,
     full = false,
+    sessionId?: string,
   ): Promise<{
     variables: DebugVariable[];
     omittedScopes?: string[];
     error?: string;
   }> {
-    const target = await this.resolveTarget();
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { variables: [], error: target.error };
     }
@@ -819,8 +873,9 @@ export class DebugController {
     expression: string,
     frameId?: number,
     context?: string,
+    sessionId?: string,
   ): Promise<{ result: string; type?: string; variablesReference?: number; error?: string }> {
-    const target = await this.resolveTarget();
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { result: "", error: target.error };
     }
@@ -860,11 +915,12 @@ export class DebugController {
   async expandVariable(
     variablesReference: number,
     full = false,
+    sessionId?: string,
   ): Promise<{
     variables: DebugVariable[];
     error?: string;
   }> {
-    const target = await this.resolveTarget();
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { variables: [], error: target.error };
     }
@@ -881,11 +937,11 @@ export class DebugController {
   /**
    * Returns the list of active threads in the debug session.
    */
-  async getThreads(): Promise<{
+  async getThreads(sessionId?: string): Promise<{
     threads: Array<{ id: number; name: string }>;
     error?: string;
   }> {
-    const target = await this.resolveTarget();
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { threads: [], error: target.error };
     }
@@ -898,25 +954,28 @@ export class DebugController {
   }
 
   /** Resumes the paused session and marks it running without waiting for the `continued` event. */
-  private async resume(command: ResumeCommand): Promise<{ success: boolean; error?: string }> {
-    const target = await this.resolveTarget();
+  private async resume(
+    command: ResumeCommand,
+    sessionId?: string,
+  ): Promise<{ success: boolean; error?: string }> {
+    const target = await this.resolveTarget(sessionId);
     if ("error" in target) {
       return { success: false, error: target.error };
     }
-    const sessionId = target.session.id;
-    const pausedThread = this.stoppedThreads.get(sessionId);
+    const targetId = target.session.id;
+    const pausedThread = this.stoppedThreads.get(targetId);
     // Clear before sending, not after. A step that lands on the next breakpoint
     // can emit `stopped` before this request resolves, and clearing afterwards
     // would erase that fresh pause and leave the state stuck on "running".
-    this.stoppedThreads.delete(sessionId);
+    this.stoppedThreads.delete(targetId);
     try {
       await target.session.customRequest(command, { threadId: target.threadId ?? 1 });
       return { success: true };
     } catch (err) {
       // The request never landed, so the session is still paused where it was —
       // unless a newer `stopped` already recorded a more accurate thread.
-      if (pausedThread !== undefined && !this.stoppedThreads.has(sessionId)) {
-        this.stoppedThreads.set(sessionId, pausedThread);
+      if (pausedThread !== undefined && !this.stoppedThreads.has(targetId)) {
+        this.stoppedThreads.set(targetId, pausedThread);
       }
       return { success: false, error: String(err) };
     }
@@ -928,6 +987,22 @@ function rootOf(session: vscode.DebugSession): vscode.DebugSession {
   let root = session;
   while (root.parentSession) root = root.parentSession;
   return root;
+}
+
+/** Whether the session is the given one, or somewhere below it. */
+function isWithin(session: vscode.DebugSession, ancestorId: string): boolean {
+  for (let current: vscode.DebugSession | undefined = session; current; current = current.parentSession) {
+    if (current.id === ancestorId) return true;
+  }
+  return false;
+}
+
+/** Says why a `sessionId` leads nowhere. An agent that kept a page's id sees this after a navigation. */
+function describeUnknownSession(sessionId: string): string {
+  return (
+    `No debug session with id "${sessionId}". It may have ended, and a page that navigates gets a new session. ` +
+    "GET /state lists the live ones in sessions; the id of a parent stays valid"
+  );
 }
 
 /** Whether the thread is paused. Adapters refuse `stackTrace` for a running thread, or return no frames. */

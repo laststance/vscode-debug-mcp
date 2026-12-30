@@ -85,6 +85,9 @@ export class BridgeServer {
   ): Promise<unknown> {
     const { pathname: url, searchParams } = new URL(requestTarget, "http://127.0.0.1");
 
+    // Session the caller chose. A GET has no body, so it comes in the query
+    const sessionId = readSessionId(method === "GET" ? searchParams.get("sessionId") : body.sessionId);
+
     // Health check
     if (url === "/health" && method === "GET") {
       return { status: "ok", version: EXTENSION_VERSION };
@@ -93,11 +96,11 @@ export class BridgeServer {
     // Debug state
     if (url === "/state" && method === "GET") {
       const waitFor = searchParams.get("wait");
-      if (waitFor === null) return this.controller.getState();
+      if (waitFor === null) return this.controller.getState(sessionId);
       if (waitFor !== "stopped") {
         throw new RouteError(400, `Unknown wait value: ${waitFor}. Use wait=stopped`);
       }
-      return this.controller.waitForStopped(readWaitTimeoutMs(searchParams));
+      return this.controller.waitForStopped(readWaitTimeoutMs(searchParams), sessionId);
     }
 
     // Breakpoint operations
@@ -136,29 +139,29 @@ export class BridgeServer {
     }
 
     if (url === "/debug/stop" && method === "POST") {
-      return this.controller.stopDebugging();
+      return this.controller.stopDebugging(sessionId);
     }
 
     // Stepping
     if (url === "/debug/continue" && method === "POST") {
-      return this.controller.continue_();
+      return this.controller.continue_(sessionId);
     }
     if (url === "/debug/stepOver" && method === "POST") {
-      return this.controller.stepOver();
+      return this.controller.stepOver(sessionId);
     }
     if (url === "/debug/stepInto" && method === "POST") {
-      return this.controller.stepInto();
+      return this.controller.stepInto(sessionId);
     }
     if (url === "/debug/stepOut" && method === "POST") {
-      return this.controller.stepOut();
+      return this.controller.stepOut(sessionId);
     }
     if (url === "/debug/pause" && method === "POST") {
-      return this.controller.pause();
+      return this.controller.pause(sessionId);
     }
 
     // Inspection
     if (url === "/debug/callstack" && method === "GET") {
-      return this.controller.getCallStack();
+      return this.controller.getCallStack(sessionId);
     }
 
     if (url === "/debug/variables" && method === "POST") {
@@ -166,6 +169,7 @@ export class BridgeServer {
         body.frameId as number | undefined,
         body.scope as string | undefined,
         body.full === true,
+        sessionId,
       );
     }
 
@@ -174,6 +178,7 @@ export class BridgeServer {
         requireString(body, "expression"),
         body.frameId as number | undefined,
         body.context as string | undefined,
+        sessionId,
       );
     }
 
@@ -181,11 +186,12 @@ export class BridgeServer {
       return this.controller.expandVariable(
         requireNumber(body, "variablesReference"),
         body.full === true,
+        sessionId,
       );
     }
 
     if (url === "/debug/threads" && method === "GET") {
-      return this.controller.getThreads();
+      return this.controller.getThreads(sessionId);
     }
 
     throw new RouteError(404, `Unknown route: ${method} ${url}`);
@@ -229,6 +235,13 @@ function readWaitTimeoutMs(searchParams: URLSearchParams): number {
     throw new RouteError(400, `timeoutMs must be between 1 and ${MAX_WAIT_MS}`);
   }
   return timeoutMs;
+}
+
+/** Reads the optional `sessionId`. Refuses other types, because ignoring one would move another session. */
+function readSessionId(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new RouteError(400, "sessionId must be a string");
+  return value;
 }
 
 function requireString(body: Record<string, unknown>, key: string): string {

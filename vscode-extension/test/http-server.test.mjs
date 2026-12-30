@@ -161,3 +161,72 @@ describe("GET /state?wait=stopped holds the answer until a pause", () => {
     assert.equal(await waiting, "cut");
   });
 });
+
+describe("sessionId reaches every operation that talks to one session", () => {
+  const PORT_FOR_SESSIONS = 17794;
+  const calls = [];
+  const operations = [
+    "getState", "waitForStopped", "stopDebugging", "continue_", "stepOver", "stepInto", "stepOut",
+    "pause", "getCallStack", "getVariables", "evaluate", "expandVariable", "getThreads",
+  ];
+  const controller = Object.fromEntries(
+    operations.map((name) => [
+      name,
+      async (...args) => {
+        calls.push(`${name}: ${args.at(-1)}`);
+        return {};
+      },
+    ]),
+  );
+  const server = new BridgeServer(controller, PORT_FOR_SESSIONS);
+  const base = `http://127.0.0.1:${PORT_FOR_SESSIONS}`;
+  const post = (path, body) => fetch(base + path, { method: "POST", body: JSON.stringify(body) });
+
+  before(() => server.start());
+  after(() => server.stop());
+
+  test("the chosen session is passed on by every route", async () => {
+    // Arrange
+    calls.length = 0;
+
+    // Act
+    await fetch(`${base}/state?sessionId=server`);
+    await fetch(`${base}/state?wait=stopped&sessionId=server`);
+    await fetch(`${base}/debug/callstack?sessionId=server`);
+    await fetch(`${base}/debug/threads?sessionId=server`);
+    for (const action of ["stop", "continue", "stepOver", "stepInto", "stepOut", "pause", "variables"]) {
+      await post(`/debug/${action}`, { sessionId: "server" });
+    }
+    await post("/debug/evaluate", { expression: "1", sessionId: "server" });
+    await post("/debug/expand", { variablesReference: 1, sessionId: "server" });
+
+    // Assert
+    assert.deepEqual(calls, [
+      "getState: server",
+      "waitForStopped: server",
+      "getCallStack: server",
+      "getThreads: server",
+      "stopDebugging: server",
+      "continue_: server",
+      "stepOver: server",
+      "stepInto: server",
+      "stepOut: server",
+      "pause: server",
+      "getVariables: server",
+      "evaluate: server",
+      "expandVariable: server",
+    ]);
+  });
+
+  test("a sessionId that is not a string is refused, so no other session moves", async () => {
+    // Arrange
+    calls.length = 0;
+
+    // Act
+    const response = await post("/debug/stepOver", { sessionId: 7 });
+
+    // Assert
+    assert.equal(response.status, 400);
+    assert.deepEqual(calls, []);
+  });
+});

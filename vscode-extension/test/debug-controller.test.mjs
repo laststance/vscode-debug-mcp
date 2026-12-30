@@ -76,9 +76,9 @@ describe("Chrome attach follows the page that matches urlFilter", () => {
     assert.equal(state.state, "running");
     assert.equal(state.sessionName, "Projects");
     assert.deepEqual(state.sessions, [
-      { id: "root", name: "attach", url: null },
-      { id: "login", name: "Login", url: "https://login.app.example/" },
-      { id: "app", name: "Projects", url: "https://app.example/projects" },
+      { id: "root", name: "attach", parentId: null, state: "running", threadId: null, url: null },
+      { id: "login", name: "Login", parentId: "root", state: "running", threadId: null, url: "https://login.app.example/" },
+      { id: "app", name: "Projects", parentId: "root", state: "running", threadId: null, url: "https://app.example/projects" },
     ]);
   });
 
@@ -621,6 +621,200 @@ describe("a session that ran before the extension activated keeps a correct stat
 
     // Assert
     assert.deepEqual(requests, []);
+  });
+});
+
+describe("sessionId chooses between sessions that are paused at the same time", () => {
+  /** Starts two js-debug launches, each with a thread-less root and the child that runs the program. Both are paused, and VS Code focuses the client. */
+  function startServerAndClient() {
+    const requests = [];
+    const answer = (sessionId, command) => () => {
+      requests.push(`${sessionId}: ${command}`);
+      return command === "stackTrace" ? { stackFrames: [{ id: 1, name: sessionId }] } : {};
+    };
+    const startProgram = (name, threadId) => {
+      const { session: root } = startSession({ id: `${name}-root`, name, type: "pwa-node" });
+      const program = startSession({
+        id: name,
+        name: `${name}.js`,
+        type: "pwa-node",
+        parentSession: root,
+        answers: Object.fromEntries(
+          ["next", "continue", "stackTrace", "threads", "variables"].map((command) => [command, answer(name, command)]),
+        ),
+      });
+      program.emit({ type: "event", event: "stopped", body: { threadId } });
+      return program;
+    };
+    const controller = createController();
+    const server = startProgram("server", 1);
+    const client = startProgram("client", 2);
+    focusSession(client.session);
+    return { controller, server, client, requests };
+  }
+
+  test("the session that is not focused can be stepped, and the other one stays paused", async () => {
+    // Arrange
+    const { controller, requests } = startServerAndClient();
+
+    // Act
+    const step = await controller.stepOver("server");
+
+    // Assert
+    assert.deepEqual(step, { success: true });
+    assert.deepEqual(requests, ["server: next"]);
+    assert.equal((await controller.getState("server")).state, "running");
+    assert.equal((await controller.getState("client")).state, "stopped");
+  });
+
+  test("without sessionId the focused session is used, as before", async () => {
+    // Arrange
+    const { controller, requests } = startServerAndClient();
+
+    // Act
+    await controller.stepOver();
+
+    // Assert
+    assert.deepEqual(requests, ["client: next"]);
+  });
+
+  test("the session list shows which sessions are paused, and their parents", async () => {
+    // Arrange
+    const { controller } = startServerAndClient();
+    await controller.continue_("server");
+
+    // Act
+    const state = await controller.getState();
+
+    // Assert
+    assert.equal(state.sessionId, "client");
+    assert.deepEqual(state.sessions, [
+      { id: "server-root", name: "server", parentId: null, state: "running", threadId: null, url: null },
+      { id: "server", name: "server.js", parentId: "server-root", state: "running", threadId: null, url: null },
+      { id: "client-root", name: "client", parentId: null, state: "running", threadId: null, url: null },
+      { id: "client", name: "client.js", parentId: "client-root", state: "stopped", threadId: 2, url: null },
+    ]);
+  });
+
+  test("the id of the launched session reaches the child that is paused", async () => {
+    // Arrange
+    const { controller } = startServerAndClient();
+
+    // Act
+    const state = await controller.getState("server-root");
+    const stack = await controller.getCallStack("server-root");
+
+    // Assert
+    assert.equal(state.state, "stopped");
+    assert.equal(state.sessionId, "server");
+    assert.equal(stack.frames[0].name, "server");
+  });
+
+  test("children of a variable are read from the session that owns it", async () => {
+    // Arrange
+    const { controller, requests } = startServerAndClient();
+
+    // Act
+    await controller.expandVariable(5, false, "server");
+
+    // Assert
+    assert.deepEqual(requests, ["server: variables"]);
+  });
+
+  test("the id of a Chrome launch keeps working after the page gets a new session", async () => {
+    // Arrange
+    const controller = createController();
+    const root = startChromeAttach();
+    const first = startPage({ id: "first", parentSession: root, url: "https://app.example/list" });
+    endSession(first.session);
+    startPage({ id: "second", parentSession: root, url: "https://app.example/detail" });
+
+    // Act
+    const state = await controller.getState("root");
+
+    // Assert
+    assert.equal(state.state, "running");
+    assert.equal(state.sessionId, "second");
+    assert.equal(state.url, "https://app.example/detail");
+  });
+
+  test("a wait for one session does not end when another one pauses", { timeout: 5_000 }, async () => {
+    // Arrange
+    const { controller, server, client } = startServerAndClient();
+    await controller.continue_("server");
+    await controller.continue_("client");
+
+    // Act
+    let isOver = false;
+    const waiting = controller.waitForStopped(4_000, "server").finally(() => {
+      isOver = true;
+    });
+    client.emit({ type: "event", event: "stopped", body: { threadId: 2 } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const isOverAfterClientPause = isOver;
+    server.emit({ type: "event", event: "stopped", body: { threadId: 1 } });
+    const state = await waiting;
+
+    // Assert
+    assert.equal(isOverAfterClientPause, false);
+    assert.equal(state.sessionId, "server");
+    assert.equal(state.state, "stopped");
+  });
+
+  test("a wait for one session ends when that session ends", { timeout: 5_000 }, async () => {
+    // Arrange
+    const { controller, server } = startServerAndClient();
+    await controller.continue_("server");
+
+    // Act
+    const waiting = controller.waitForStopped(60_000, "server");
+    endSession(server.session);
+    const state = await waiting;
+
+    // Assert
+    assert.equal(state.state, "inactive");
+    assert.match(state.reason, /No debug session with id "server"/);
+  });
+
+  test("an unknown id moves nothing and says why", async () => {
+    // Arrange
+    const { controller, requests } = startServerAndClient();
+
+    // Act
+    const step = await controller.stepOver("gone");
+    const stop = await controller.stopDebugging("gone");
+
+    // Assert
+    assert.equal(step.success, false);
+    assert.match(step.error, /No debug session with id "gone"/);
+    assert.equal(stop.success, false);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(fakeVscode.stoppedSessions, []);
+  });
+
+  test("stop ends the launch of the chosen session and leaves the other one", async () => {
+    // Arrange
+    const { controller } = startServerAndClient();
+
+    // Act
+    const stop = await controller.stopDebugging("server");
+
+    // Assert
+    assert.deepEqual(stop, { success: true });
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server-root"]);
+  });
+
+  test("stop with an id leaves a launch that still waits", async () => {
+    // Arrange
+    const { controller } = startServerAndClient();
+    fakeVscode.startDebugging = () => new Promise(() => {});
+    void controller.launchDebug({ type: "chrome", request: "attach", name: "waiting", timeout: 1 });
+
+    // Act
+    await controller.stopDebugging("server");
+
+    // Assert
+    assert.deepEqual(fakeVscode.stoppedSessions, ["server-root"]);
   });
 });
 
