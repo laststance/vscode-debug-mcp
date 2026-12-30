@@ -162,14 +162,14 @@ curl -s "http://127.0.0.1:7779/sessions/<server id>/state?wait=stopped"
 curl -s -X POST http://127.0.0.1:7779/sessions/<server id>/debug/stepOver   # the client stays where it is
 ```
 
-- Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. js-debug runs the program in sessions below it, and a page that navigates gets a new one, but the launched session keeps its `id`.
+- Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. It also covers the sessions below it, where js-debug runs the program. A page that navigates gets a new session there, but the launched one keeps its `id`. Any other `id` means that session alone.
 - `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, use its own id with them: the `sessionId` in the answer of `GET /state`.
 - `POST /sessions/<id>/debug/stop` stops the whole launch that session belongs to.
 - When the session is gone, operations return an `error`, and its state is `inactive` with a `reason`.
 
 ### Launch time limit
 
-`POST /debug/launch` answers within about 2 seconds after the config's `timeout` passes, and after 50 seconds at most. `timeout` is in milliseconds and counts for Node.js, Chrome and Edge; without it, and for other debuggers, the limit is 30 seconds. If the answer has `"pending": true`, the launch is still waiting, for example for you to log in. It attaches by itself once a page matches, so check `GET /state` and do not launch again. To cancel it, stop the `sessionId` of the answer: `POST /sessions/<id>/debug/stop`. An answer without one means that VS Code has not created the session yet, for example while a `preLaunchTask` runs; then use `POST /debug/stop`, which cancels the newest waiting launch.
+`POST /debug/launch` answers within about 2 seconds after the config's `timeout` passes, and after 50 seconds at most. `timeout` is in milliseconds and counts for Node.js, Chrome and Edge; without it, and for other debuggers, the limit is 30 seconds. If the answer has `"pending": true`, the launch is still waiting, for example for you to log in. It attaches by itself once a page matches, so check `GET /state` and do not launch again. To cancel it, stop the `sessionId` of the answer: `POST /sessions/<id>/debug/stop`. An answer without one means that VS Code has not created the session yet, for example while a `preLaunchTask` runs: wait for the session, or cancel the task in VS Code.
 
 ### Variables
 
