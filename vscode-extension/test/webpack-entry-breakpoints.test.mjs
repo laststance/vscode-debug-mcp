@@ -20,12 +20,16 @@ function startAttachedPage(rootConfiguration = { webRoot: "/web" }) {
       },
     },
   });
-  const setInEditor = (path, lines) =>
-    page.receive({
+  /** Returns the breakpoints js-debug gets, because the bridge can add one to the request. */
+  const setInEditor = (path, lines) => {
+    const request = {
       type: "request",
       command: "setBreakpoints",
       arguments: { source: { path }, breakpoints: lines.map((line) => ({ line })) },
-    });
+    };
+    page.receive(request);
+    return request.arguments.breakpoints;
+  };
   return { sent, setInEditor };
 }
 
@@ -81,6 +85,61 @@ describe("a breakpoint hits the first time its webpack module runs", () => {
 
     // Assert
     assert.deepEqual(sent, []);
+  });
+});
+
+describe("page loads stay fast after more breakpoints are added to a file", () => {
+  const entryBreakpoint = { line: 1, column: 1, hitCondition: "<1" };
+
+  test("js-debug gets an entry breakpoint with the second request, so it does not make its own twice", () => {
+    // Arrange
+    const { setInEditor } = startAttachedPage();
+
+    // Act
+    const first = setInEditor("/web/app/list/page.tsx", [4]);
+    const second = setInEditor("/web/app/list/page.tsx", [4, 9]);
+
+    // Assert
+    assert.deepEqual(first, [{ line: 4 }]);
+    assert.deepEqual(second, [{ line: 4 }, { line: 9 }, entryBreakpoint]);
+  });
+
+  test("breakpoints that are set again after all were removed count as a second request", () => {
+    // Arrange
+    const { setInEditor } = startAttachedPage();
+    setInEditor("/web/app/list/page.tsx", [4]);
+
+    // Act
+    const removed = setInEditor("/web/app/list/page.tsx", []);
+    const setAgain = setInEditor("/web/app/list/page.tsx", [9]);
+
+    // Assert
+    assert.deepEqual(removed, []);
+    assert.deepEqual(setAgain, [{ line: 9 }, entryBreakpoint]);
+  });
+
+  test("the user's own breakpoint at the start of the file is enough", () => {
+    // Arrange
+    const { setInEditor } = startAttachedPage();
+    setInEditor("/web/app/list/page.tsx", [4]);
+
+    // Act
+    const second = setInEditor("/web/app/list/page.tsx", [1, 4]);
+
+    // Assert
+    assert.deepEqual(second, [{ line: 1 }, { line: 4 }]);
+  });
+
+  test("a file with the same name in another folder starts with its own first request", () => {
+    // Arrange
+    const { setInEditor } = startAttachedPage();
+    setInEditor("/web/app/list/page.tsx", [4]);
+
+    // Act
+    const first = setInEditor("/web/app/detail/page.tsx", [5]);
+
+    // Assert
+    assert.deepEqual(first, [{ line: 5 }]);
   });
 });
 
