@@ -9,10 +9,12 @@ const SERVER_FILE = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
 /**
  * Starts the MCP server as an MCP client does, against a stand-in for the bridge.
+ * `state` is what the bridge answers to `GET /state`; a test can change it on the connection.
  * `requests` collects what reaches the bridge, without the health and support checks.
  */
 async function connect({ port, state }) {
-  const requests = [];
+  const connection = { requests: [], state };
+  const { requests } = connection;
   const bridge = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -20,7 +22,7 @@ async function connect({ port, state }) {
     if (request.url !== "/health" && request.url !== "/state") {
       requests.push(`${request.method} ${request.url}${body && ` ${body}`}`);
     }
-    response.end(JSON.stringify(request.url === "/state" ? state : {}));
+    response.end(JSON.stringify(request.url === "/state" ? connection.state : {}));
   });
   await new Promise((resolve) => bridge.listen(port, "127.0.0.1", resolve));
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -36,7 +38,7 @@ async function connect({ port, state }) {
     await client.close();
     bridge.close();
   };
-  return { client, requests, close };
+  return Object.assign(connection, { client, close });
 }
 
 describe("a bridge that knows sessionId gets it from every tool for one session", () => {
@@ -103,6 +105,23 @@ describe("a bridge that is too old for sessionId", () => {
     // Assert
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /Update it to 0\.3\.0 or later/);
+    assert.deepEqual(requests, []);
+  });
+
+  test("a step is refused after a window with an older extension took over the port", async () => {
+    // Arrange
+    const { client, requests } = connection;
+    const step = () => client.callTool({ name: "debug_step_over", arguments: { sessionId: "server" } });
+    connection.state = { state: "stopped", sessionId: "server", sessions: [] };
+    await step();
+    requests.length = 0;
+
+    // Act
+    connection.state = { state: "stopped", sessions: [] };
+    const result = await step();
+
+    // Assert
+    assert.equal(result.isError, true);
     assert.deepEqual(requests, []);
   });
 

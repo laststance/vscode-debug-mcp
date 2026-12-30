@@ -155,7 +155,7 @@ curl -s -X POST http://127.0.0.1:7779/debug/stepOver -d '{"sessionId":"<server i
 ```
 
 - Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. js-debug runs the program in sessions below it, and a page that navigates gets a new one, but the launched session keeps its `id`.
-- `frameId` and `variablesReference` belong to one session, so send the same `sessionId` with them.
+- `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, send its own id with them: the `sessionId` in the answer of `GET /state`.
 - `POST /debug/stop` with a `sessionId` stops the whole launch that session belongs to.
 - When the session is gone, operations return an `error`, and `GET /state` returns `inactive` with a `reason`.
 

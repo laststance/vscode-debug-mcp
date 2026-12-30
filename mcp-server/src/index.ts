@@ -25,9 +25,6 @@ const server = new McpServer({
 
 // ─── Connection check helper ─────────────────────────────────────────
 
-/** Turns true once the bridge has shown that it knows `sessionId`. */
-let isSessionIdSupported = false;
-
 /**
  * Throws when a tool call cannot do what it was asked to. Every tool calls it first.
  *
@@ -43,10 +40,10 @@ async function ensureConnected(sessionId?: string): Promise<void> {
       "You can also start it via Command Palette: 'Debug MCP Bridge: Start Server'.",
     );
   }
-  if (sessionId !== undefined && !isSessionIdSupported) {
+  // Ask every time: a window with an older extension can take over the port
+  if (sessionId !== undefined) {
     const state = await client.get<Record<string, unknown>>("/state");
-    isSessionIdSupported = "sessionId" in state;
-    if (!isSessionIdSupported) {
+    if (!("sessionId" in state)) {
       throw new Error(
         "The installed Debug MCP Bridge extension does not know sessionId. Update it to 0.3.0 or later.",
       );
@@ -89,7 +86,8 @@ server.tool(
       query.set("wait", "stopped");
       if (timeoutMs !== undefined) query.set("timeoutMs", String(timeoutMs));
     }
-    const state = await client.get(query.size > 0 ? `/state?${query}` : "/state");
+    const search = query.toString();
+    const state = await client.get(search ? `/state?${search}` : "/state");
     return { content: [{ type: "text", text: JSON.stringify(state, null, 2) }] };
   },
 );
@@ -282,7 +280,7 @@ server.tool(
 
 server.tool(
   "expand_variable",
-  "Expand a complex variable (object, array) to see its child properties. Use the variablesReference from get_variables or evaluate_expression, and the same sessionId.",
+  "Expand a complex variable (object, array) to see its child properties. Use the variablesReference from get_variables or evaluate_expression, and the sessionId of the paused session they came from.",
   {
     variablesReference: z.number().int().describe("The variablesReference ID of the variable to expand (from get_variables or evaluate_expression results)"),
     full: z.boolean().optional().describe("Return values as the debugger gives them, including function source. Use evaluate_expression for a string longer than 1000 characters."),
