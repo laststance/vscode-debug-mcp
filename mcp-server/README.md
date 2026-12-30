@@ -57,6 +57,8 @@ If the bridge runs on a custom port, set `VSCODE_DEBUG_PORT` in the server's env
 | `expand_variable` | Expand object/array children by variablesReference |
 | `get_threads` | List active threads |
 
+Tools that act on one session take an optional `sessionId`, so an agent can debug a server and its client at the same time. It needs version 0.3.0 or later of the extension. Find the ids in `sessions` of `get_debug_state`.
+
 Prefer zero configuration? The bridge extension also accepts plain HTTP (`curl 127.0.0.1:7779`) — see the [endpoint table](https://github.com/laststance/vscode-debug-mcp#zero-config-http-mode).
 
 ## License

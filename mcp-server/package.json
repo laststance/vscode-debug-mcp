@@ -37,6 +37,7 @@
     "build": "tsc -p ./",
     "typecheck": "tsc -p ./ --noEmit",
     "watch": "tsc -watch -p ./",
+    "test": "tsc -p ./ && node --test \"test/**/*.test.mjs\"",
     "start": "node dist/index.js",
     "prepublishOnly": "pnpm run build"
   },

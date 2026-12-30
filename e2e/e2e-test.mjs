@@ -16,6 +16,7 @@
  * - Get variables
  * - Evaluate expressions
  * - Stop debugging
+ * - Choose between two sessions that are paused at the same time
  *
  * @example
  * node e2e-test.mjs
@@ -94,8 +95,14 @@ async function main() {
   const removed = await request("DELETE", "/breakpoint", { file: TEST_FILE, line: 14 });
   assert("Removed 1 breakpoint", removed.removed === 1);
 
-  const bps2 = await request("GET", "/breakpoints");
-  assert("2 breakpoints remain", bps2.breakpoints.length === 2);
+  // VS Code can list a removed breakpoint for a moment
+  let remaining;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    remaining = (await request("GET", "/breakpoints")).breakpoints.length;
+    if (remaining === 2) break;
+    await sleep(50);
+  }
+  assert("2 breakpoints remain", remaining === 2);
 
   // 5. Launch debug session
   console.log("\n── Debug Session ──");
@@ -167,6 +174,39 @@ async function main() {
   // Clean up breakpoints
   await request("DELETE", "/breakpoint", { file: TEST_FILE, line: 16 });
   await request("DELETE", "/breakpoint", { file: TEST_FILE, line: 3 });
+
+  // 13. Two sessions paused at the same time, like a server and its client
+  console.log("\n── Two Sessions ──");
+  const launchPaused = async (name) => {
+    await request("POST", "/debug/launch", {
+      config: { type: "node", request: "launch", name, program: TEST_FILE, stopOnEntry: true },
+    });
+    const { sessions } = await request("GET", "/state");
+    const { id } = sessions.find((session) => session.name === name && session.parentId === null);
+    return (await request("GET", `/state?wait=stopped&timeoutMs=10000&sessionId=${id}`)).state === "stopped" && id;
+  };
+  const topLine = async (sessionId) =>
+    (await request("GET", `/debug/callstack?sessionId=${sessionId}`)).frames[0]?.line;
+  const server = await launchPaused("E2E server");
+  const client = await launchPaused("E2E client");
+  assert("Both sessions are paused", Boolean(server && client));
+
+  const { sessions } = await request("GET", "/state");
+  assert(
+    "The session list shows both as stopped",
+    sessions.filter((session) => session.state === "stopped").length === 2,
+  );
+
+  await request("POST", "/debug/stepInto", { sessionId: server });
+  await request("GET", `/state?wait=stopped&sessionId=${server}`);
+  assert("The chosen session steps into main()", (await topLine(server)) === 13);
+  assert("The other session stays on its line", (await topLine(client)) === 23);
+
+  await request("POST", "/debug/stop", { sessionId: client });
+  await sleep(1000);
+  assert("The stopped session is gone", (await request("GET", `/state?sessionId=${client}`)).state === "inactive");
+  assert("The other session is still paused", (await request("GET", `/state?sessionId=${server}`)).state === "stopped");
+  await request("POST", "/debug/stop", { sessionId: server });
 
   // Summary
   console.log(`\n══════════════════════════════════════`);

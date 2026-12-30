@@ -95,6 +95,8 @@ Optional: set a custom bridge port with the `VSCODE_DEBUG_PORT` env var (default
 | `expand_variable` | Expand object/array children by variablesReference |
 | `get_threads` | List active threads |
 
+Tools that act on one session take an optional `sessionId`, so an agent can debug a server and its client at the same time. It needs version 0.3.0 or later of the extension. See [Several sessions](#several-sessions).
+
 ## Zero-config HTTP mode
 
 Everything the MCP server does is also reachable directly — useful for agents that can run shell commands but have no MCP configuration:
@@ -106,7 +108,7 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | Remove breakpoint | `DELETE /breakpoint {"file":"<abs path>","line":N}` |
 | List breakpoints | `GET /breakpoints` |
 | Launch/attach | `POST /debug/launch {"config":{...}}` or `{"configName":"<launch.json name>"}` |
-| Get state | `GET /state` → `{"state":"stopped","threadId":1,"url":"http://localhost:3000/list",...}` |
+| Get state | `GET /state` → `{"state":"stopped","threadId":1,"sessionId":"...","url":"http://localhost:3000/list",...}` |
 | Wait for a pause | `GET /state?wait=stopped&timeoutMs=15000` → same answer, sent at the first pause, when the last session ends, or at the time limit (max `50000`) |
 | Call stack | `GET /debug/callstack` |
 | Variables | `POST /debug/variables {}` (opt: `frameId`, `scope`, `full`) |
@@ -115,6 +117,8 @@ Everything the MCP server does is also reachable directly — useful for agents 
 | Continue / step | `POST /debug/continue`, `/debug/stepOver`, `/debug/stepInto`, `/debug/stepOut`, `/debug/pause` |
 | Threads | `GET /debug/threads` |
 | Stop the session, or cancel a waiting launch | `POST /debug/stop` |
+
+Everything except the health check, the breakpoints and the launch also takes a `sessionId`: in the query of a `GET`, in the body of a `POST`. See [Several sessions](#several-sessions).
 
 Example — attach to a running Chrome and break on a click handler:
 
@@ -139,7 +143,21 @@ curl -s "http://127.0.0.1:7779/state?wait=stopped&timeoutMs=15000"   # click in 
 | `running` | The followed session runs |
 | `stopped` | Paused at a breakpoint |
 
-`url` is the address the followed page shows now, and `sessions` lists every session with `id`, `name` and `url`. `sessionName` is js-debug's label and can keep the old page title after a client-side transition, so rely on `url`.
+`url` is the address the followed page shows now. `sessions` lists every session with `id`, `name`, `parentId`, `state`, `threadId` and `url`. `sessionName` is js-debug's label and can keep the old page title after a client-side transition, so rely on `url`.
+
+### Several sessions
+
+Without `sessionId`, the bridge talks to the paused session, and to the focused one if several are paused. To debug two programs at once, for example a Next.js server and its client, look up their `id` in `sessions` and send it as `sessionId`:
+
+```bash
+curl -s "http://127.0.0.1:7779/state?wait=stopped&sessionId=<server id>"
+curl -s -X POST http://127.0.0.1:7779/debug/stepOver -d '{"sessionId":"<server id>"}'   # the client stays where it is
+```
+
+- Use the `id` of the session you launched: its `parentId` is `null` and its `name` is the name of the config. js-debug runs the program in sessions below it, and a page that navigates gets a new one, but the launched session keeps its `id`.
+- `frameId` and `variablesReference` belong to the session that is paused. If several sessions below the launched one can pause, send its own id with them: the `sessionId` in the answer of `GET /state`.
+- `POST /debug/stop` with a `sessionId` stops the whole launch that session belongs to.
+- When the session is gone, operations return an `error`, and `GET /state` returns `inactive` with a `reason`.
 
 ### Launch time limit
 
@@ -155,7 +173,6 @@ Function bodies and long values are cut and marked `"truncated": true`; send `"f
 - **The bridge can start during a debug session**, for example when you install the extension while a program is paused. VS Code sends it no events for that session, so it asks the debugger for the state on every request. VS Code also names only the focused session, so any other earlier session appears in `sessions` once you select it in the CALL STACK view.
 - **Chrome / Edge: the bridge follows the newest page that matches `urlFilter`.** When the page leaves for a login host, the state turns to `waiting`, and back to `running` when it returns. No new launch needed.
 - **webpack dev server: breakpoints in the first render of a lazily loaded page hit from 0.2.1 on.** js-debug alone misses them ([microsoft/vscode-js-debug#2564](https://github.com/microsoft/vscode-js-debug/issues/2564)), so the bridge tells it to pause at the start of the module and bind them. Set `webRoot` to the app's folder or a folder above it. No other option or helper breakpoint is needed.
-- **Several paused sessions (current limitation).** The bridge tracks every debug session and talks to the paused one. When two pause at the same time (e.g. Next.js server + client), it talks to the focused one, and a request cannot name another ([#20](https://github.com/laststance/vscode-debug-mcp/issues/20)).
 - The bridge listens on `127.0.0.1` only and is never exposed externally. A request with an `Origin` header (every cross-origin POST from a web page), or with a `Host` other than `127.0.0.1:<port>` / `localhost:<port>`, gets `403`.
 
 ## Development
